@@ -8,8 +8,9 @@ end entity;
 
 architecture sim of command_controller_tb is
   type rotation_t is array (0 to 5) of signed(31 downto 0);
-  constant IDENTITY : rotation_t := (
-    0 | 2 | 4 => to_signed(65536, 32), others => (others => '0')
+  constant DEFAULT_ROTATION : rotation_t := (
+    0 | 2 => to_signed(63303, 32), 1 | 3 => to_signed(16962, 32),
+    4 => to_signed(65536, 32), 5 => (others => '0')
   );
   constant FIRST_ROTATION : rotation_t := (
     to_signed(32768, 32), to_signed(-56756, 32),
@@ -66,8 +67,8 @@ begin
   begin
     tick;
     assert busy = '0' and done = '0' and error = '0'
-      and clr_start = '0' and fetch_valid = '0' and rotation = IDENTITY
-      report "Reset must leave Block A idle with identity rotation" severity failure;
+      and clr_start = '0' and fetch_valid = '0' and rotation = DEFAULT_ROTATION
+      report "Reset must leave Block A idle with default rotation" severity failure;
     assert clr_color = x"00" and clr_depth = x"FFFF"
       report "Expected black and maximum depth for a 16-bit depth buffer" severity failure;
     rstn <= '1';
@@ -77,7 +78,7 @@ begin
     end loop;
     write_rotation(6, to_signed(123, 32));
     write_rotation(7, to_signed(456, 32));
-    assert rotation = IDENTITY report "Writes must only update pending rotation" severity failure;
+    assert rotation = DEFAULT_ROTATION report "Writes must only update pending rotation" severity failure;
 
     -- A write concurrent with start is excluded from the current snapshot.
     start <= '1';
@@ -163,12 +164,12 @@ begin
     rstn <= '0';
     tick;
     rstn <= '1';
-    assert error = '0' and busy = '0' and rotation = IDENTITY
-      report "Shared reset must clear the fault and restore identity rotation" severity failure;
+    assert error = '0' and busy = '0' and rotation = DEFAULT_ROTATION
+      report "Shared reset must clear the fault and restore default rotation" severity failure;
     start <= '1';
     tick;
-    assert clr_start = '1' and busy = '1' and rotation = IDENTITY
-      report "After reset, a new frame must start with identity in both banks" severity failure;
+    assert clr_start = '1' and busy = '1' and rotation = DEFAULT_ROTATION
+      report "After reset, a new frame must start with default rotation in both banks" severity failure;
 
     report "command_controller_tb: ALL TESTS PASSED";
     finish(0);

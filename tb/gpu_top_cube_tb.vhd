@@ -1,6 +1,6 @@
 -- gpu_top_cube_tb: Integration 3 end to end (SCENE = "CUBE"), checked at the VGA pins.
 -- Full chain A -> asset ROM -> B (faces 1 and 12) -> triangle_transform -> D..E6
--- (depth cue on) -> framebuffer -> VGA. Identity rotation. Expected image: see the
+-- (depth cue on) -> framebuffer -> VGA. Default +15-degree X/Y rotation. Expected image replaces the
 -- Integration 3 plan, "Scene". Same capture method as gpu_top_tb (below).
 -- Starts one frame, waits for frame_done_o, then samples vga_r/g/b over one
 -- full active frame (every second pixel of every second line undoes the 2x
@@ -23,8 +23,8 @@ architecture sim of gpu_top_cube_tb is
   constant PIX_DIV    : natural := 4;
   constant H_TOTAL    : natural := 800;
   constant LINES_TO_FRAME : natural := 525 - 490;
-  constant NEAR  : pixel_t := x"C0";   -- face 12, depth 54  (red 6 of 7)
-  constant FAR   : pixel_t := x"80";   -- face 1,  depth 201 (red 4 of 7)
+  constant NEAR  : pixel_t := x"C0";   -- face 12, sampled near depths (red 6 of 7)
+  constant FAR   : pixel_t := x"80";   -- face 1,  sampled far depths (red 4 of 7)
   constant BLACK : pixel_t := x"00";
 
   type image_t is array (0 to FB_PIXELS - 1) of pixel_t;
@@ -101,9 +101,9 @@ begin
       end loop;
     end loop;
 
-    expect_pixel(160,  70, NEAR,  "P1 overlap (face 12 in front)");
-    expect_pixel( 90, 120, FAR,   "P2 face 1 only");
-    expect_pixel(230, 120, NEAR,  "P3 face 12 only");
+    expect_pixel(160, 100, NEAR,  "P1 overlap (face 12 in front)");
+    expect_pixel(120, 170, FAR,   "P2 face 1 only");
+    expect_pixel(200, 100, NEAR,  "P3 face 12 only");
     expect_pixel(160, 170, BLACK, "P4 empty bottom wedge");
     expect_pixel( 20,  20, BLACK, "P5 outside the square");
 

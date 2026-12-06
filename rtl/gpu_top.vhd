@@ -2,7 +2,7 @@
 --
 -- SCENE = "CUBE" (default): Block A -> asset_memory -> Block B (triangle_fetch,
 --   faces FACE_MASK) -> triangle_transform (Block C x3) -> draw_pipeline (D..E6,
---   SHADE on). Rotation stays identity: A's write port is tied off.
+--   SHADE on). A supplies the default +15-degree X/Y rotation; its write port is tied off.
 -- SCENE = "STUB": Block A -> scene_stub -> draw_pipeline (Integration 2 image).
 -- Both drive the same seam signals (s_*); only one generate exists.
 -- clear_engine + draw_pipeline share the framebuffer write port and, through
@@ -24,7 +24,7 @@ entity gpu_top is
     INTERP  : boolean := true;
     PIX_DIV : positive := 4;                 -- 100 MHz -> 25 MHz pixel enable
     SCENE     : string := "CUBE";                               -- "CUBE" | "STUB"
-    FACE_MASK : std_logic_vector(1 to 12) := "100000000001";    -- MVP: faces 1 and 12
+    FACE_MASK : std_logic_vector := "100000000001";    -- MVP: faces 1 and 12
     INIT_FILE : string := "data/cube_init.txt"                  -- asset ROM image
   );
   port (
@@ -117,7 +117,7 @@ begin
       start_i => start_i, busy_o => a_busy, done_o => a_done,
       err_i => b_err, error_o => a_err,                     -- '0' in the STUB scene
       rot_wr_en_i => '0', rot_wr_sel_i => (others => '0'), rot_wr_data_i => (others => '0'),
-      cos_x_o => a_cos_x, sin_x_o => a_sin_x, cos_y_o => a_cos_y,   -- identity (MVP)
+      cos_x_o => a_cos_x, sin_x_o => a_sin_x, cos_y_o => a_cos_y,   -- default prototype view
       sin_y_o => a_sin_y, cos_z_o => a_cos_z, sin_z_o => a_sin_z,
       clr_start_o => a_clr_start, clr_color_o => a_clr_color,
       clr_depth_o => a_clr_depth, clr_done_i => a_clr_done,

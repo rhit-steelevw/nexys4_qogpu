@@ -14,11 +14,11 @@ Block B owns face traversal and reads the asset BRAM directly. Block A sends one
 
 ## Per-frame rotation
 
-Block A stores six signed 16.16 coefficients in a pending register bank and an active register bank. Synchronous reset sets both banks to identity: all cosines are `+1.0` (`0x00010000`) and all sines are zero.
+Block A stores six signed 16.16 coefficients in a pending register bank and an active register bank. Synchronous reset sets both banks to the prototype view: +15 degrees about X and Y, with Z at identity. X/Y cosines are 63303 and sines are 16962 in raw 16.16; Z cosine is 65536 and sine is zero.
 
 Writes update the pending bank, including while rendering is in progress. When Block A accepts `start_i`, it copies the pending values into the active bank. Block C sees those values continuously and can use them throughout the frame. A write sampled on the same edge as an accepted start is excluded from that frame's snapshot. To use a complete set of new values, write all six before requesting the frame.
 
-The rotation write ports are a local interface for a future NEORV32 bus adapter. Without a CPU, a testbench or other prototype logic can issue `start_i`; if no rotation writes are made, the controller uses identity.
+The rotation write ports are a local interface for a future NEORV32 bus adapter. Without a CPU, a testbench or other prototype logic can issue `start_i`; if no rotation writes are made, the controller uses this default rotation.
 
 ## Signals
 
@@ -27,7 +27,7 @@ All directions are relative to Block A. Inputs are sampled on rising edges of `c
 | Signal | Direction | Bit width | Description |
 | --- | --- | ---: | --- |
 | `clk_i` | Input | 1 | Common pipeline clock. |
-| `rstn_i` | Input | 1 | Synchronous active-low reset. Returns the controller to idle, clears error status, and resets both rotation banks to identity. |
+| `rstn_i` | Input | 1 | Synchronous active-low reset. Returns the controller to idle, clears error status, and resets both rotation banks to the default view. |
 | `start_i` | Input | 1 | One-cycle frame request. Accepted only while idle with no current or latched error; busy requests are not queued. |
 | `busy_o` | Output | 1 | High during clearing, the launch handshake with B, and the wait for frame completion. Check `error_o` as well before requesting another frame. |
 | `done_o` | Output | 1 | Pulses for one cycle when a frame finishes without an error. |

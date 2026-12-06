@@ -1,4 +1,4 @@
---Initializes BRAM with vertex and face data found in "data/cube_init.txt"
+-- Initializes 1024 BRAM words, including face-count header at word 1023.
 --https://docs.amd.com/r/2024.2-English/ug901-vivado-synthesis/Initializing-Block-RAM-From-an-External-Data-File-Verilog
 
 library ieee;

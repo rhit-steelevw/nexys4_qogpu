@@ -1,0 +1,27 @@
+{
+  "repository": "https://github.com/Mojang/bedrock-samples",
+  "revision": "15701fa9c13923f12662984c32c124327e40e3d3",
+  "textures": [
+    {
+      "texture_id": 1,
+      "role": "top",
+      "file": "grass_carried.png",
+      "url": "https://raw.githubusercontent.com/Mojang/bedrock-samples/15701fa9c13923f12662984c32c124327e40e3d3/resource_pack/textures/blocks/grass_carried.png",
+      "sha256": "8d109d7f46dc9fe22d32c4375da4707aa7a80c14336a0f158e7e68fe519ad8fc"
+    },
+    {
+      "texture_id": 2,
+      "role": "bottom",
+      "file": "dirt.png",
+      "url": "https://raw.githubusercontent.com/Mojang/bedrock-samples/15701fa9c13923f12662984c32c124327e40e3d3/resource_pack/textures/blocks/dirt.png",
+      "sha256": "34bf03b346c0e86214a32117e3f892529da6b76ca8096347cbb6be3da313deab"
+    },
+    {
+      "texture_id": 3,
+      "role": "sides",
+      "file": "grass_side_carried.png",
+      "url": "https://raw.githubusercontent.com/Mojang/bedrock-samples/15701fa9c13923f12662984c32c124327e40e3d3/resource_pack/textures/blocks/grass_side_carried.png",
+      "sha256": "dedaa0171af63df63a6cf7e3e6c7078d4d5830fd93923f3005302ed0f02104c5"
+    }
+  ]
+}

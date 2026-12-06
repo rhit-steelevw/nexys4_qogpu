@@ -1,0 +1,2 @@
+# Image decoder for scripts/generate_texture_bram.py
+Pillow>=10

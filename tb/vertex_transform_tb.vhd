@@ -176,8 +176,8 @@ begin
     c:=angles(0.31,-0.47,0.83);
     for corner in 0 to 7 loop
       for axis in 0 to 2 loop
-        if (corner / (2**axis)) mod 2=0 then v(axis):=q(37837);
-        else v(axis):=q(-37837); end if;
+        if (corner / (2**axis)) mod 2=0 then v(axis):=q(35945);
+        else v(axis):=q(-35945); end if;
       end loop;
       run_vertex(v,c,corner mod 4);
     end loop;

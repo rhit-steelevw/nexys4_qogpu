@@ -2,7 +2,7 @@
 
 RQ-79 · Sprint 1 · Owner: Vance Steele
 
-**Scope:** two overlapping flat-colored triangles, vertices given directly (no rotation, no texturing).
+**Scope:** the original MVP targets two overlapping flat-colored triangles. The current A/B/C prototype adds a preloaded normalized cube and per-vertex rotation; its interfaces are listed below. Texturing is deferred, and color/triangle adaptation to the downstream MVP remains integration work.
 
 **Flow:** A → B → C → D → E1 → E2 → E3 → E4 → E6 → memory controller → VGA (E5 skipped until texturing)
 
@@ -18,9 +18,9 @@ RQ-79 · Sprint 1 · Owner: Vance Steele
 
 | Block | Inputs | Outputs | Handshake | Owner task |
 |---|---|---|---|---|
-| A command/status + shared buffer | XBUS (optional), start, frame done, error | face index, vertex buffer data, clear request | XBUS (Wishbone) to CPU; valid/ready to B | RQ-86, RQ-102 |
-| B fetch | face index from A | 3 vertices (x,y,z) + color | valid/ready | RQ-108 |
-| C transform (single) | 3 vertices, 16.16 normalized | 3 vertices, screen space + depth | valid/ready | RQ-91 |
+| A command controller | rotation writes, start, clear/frame done, error | active rotation, clear request, frame start, status | frame valid/ready to B; pulse request to clear engine | RQ-86, RQ-102 |
+| B triangle fetch | frame start from A, asset ROM data | 3 vertex IDs and XYZ, last marker, error | frame valid/ready from A; triangle valid/ready to C adapter | RQ-108 |
+| C vertex transform (three instances) | one normalized vertex per lane, rotation from A | screen XY, depth, vertex ID, last marker per lane | vertex valid/ready; triangle coordination required | RQ-91 |
 | D setup | 3 screen-space vertices | bounding box, edge coefficients, area | valid/ready | RQ-92 |
 | E1+E2 scan and coverage (`raster_scan`) | triangle setup | every bounding-box pixel + edge values + kill flag | valid/ready | RQ-93 |
 | E3 depth interp (`depth_interp`) | pixel + edge values | covered pixels + z, one marker per triangle | valid/ready | RQ-93 |
@@ -33,74 +33,109 @@ RQ-79 · Sprint 1 · Owner: Vance Steele
 
 ## Ports by block
 
-All blocks also have `clk_i` and `rst_n_i`. Edge and area widths follow numeric contract rule 9 (`docs/spec/qogpu_numeric_contract.md`).
+Clock and reset ports are explicit in the A/B/C tables: these entities use `clk_i` and `rstn_i` (active low); downstream interfaces below use `rst_n_i`. Edge and area widths follow numeric contract rule 9 (`docs/spec/qogpu_numeric_contract.md`).
 
-### Block A: command/status + shared buffer
+### Block A: command controller
 
-| Port | Dir | Width | Description |
-|---|---|---|---|
-| `xbus_adr_i` | in | 32 | XBUS address (only used when `CPU_EN`) |
-| `xbus_dat_i` | in | 32 | XBUS write data |
-| `xbus_we_i` | in | 1 | XBUS write enable |
-| `xbus_sel_i` | in | 4 | XBUS byte select |
-| `xbus_stb_i` | in | 1 | XBUS strobe |
-| `xbus_cyc_i` | in | 1 | XBUS cycle |
-| `xbus_dat_o` | out | 32 | XBUS read data |
-| `xbus_ack_o` | out | 1 | XBUS acknowledge |
-| `xbus_err_o` | out | 1 | XBUS error |
-| `start_i` | in | 1 | Start pulse when no CPU (button or auto-start) |
-| `face_valid_o` | out | 1 | Face index valid |
-| `face_ready_i` | in | 1 | B ready for a face |
-| `face_idx_o` | out | 8 | Face number |
-| `face_last_o` | out | 1 | Last face in frame |
-| `buf_raddr_i` | in | `BUF_ADDR_W` | Shared buffer read address from B |
-| `buf_rdata_o` | out | 32 | Shared buffer read data (1-cycle latency) |
-| `num_verts_o` | out | 8 | Vertex count, for B's index check |
-| `clr_start_o` | out | 1 | Start clear pulse |
-| `clr_color_o` | out | 8 | Clear color (RGB332) |
-| `clr_depth_o` | out | `DEPTH_W` | Clear depth value |
-| `clr_done_i` | in | 1 | Clear finished pulse |
-| `frame_done_i` | in | 1 | From E6: last pixel of last triangle written |
-| `err_i` | in | 1 | From B: bad vertex index |
+The current prototype uses `command_controller`. It accepts local rotation writes and a frame request, clears both buffers, then starts B once per frame. Geometry is held in a separate asset ROM; A has no XBUS or geometry read ports. `DEPTH_W` ranges from 1 to 16 and defaults to 8.
 
-Shared buffer is preloaded from `INIT_FILE`. Register offsets and buffer layout are in the memory map (RQ-80).
-
-### Block B: fetch
+See [Block A documentation](block_a.md) for sequencing and implementation details. Directions are relative to this block; C lists one vertex lane.
 
 | Port | Dir | Width | Description |
-|---|---|---|---|
-| `in_valid_i` | in | 1 | Face index valid |
-| `in_ready_o` | out | 1 | Ready for a face |
-| `in_face_idx_i` | in | 8 | Face number |
-| `in_last_i` | in | 1 | Last face |
-| `buf_raddr_o` | out | `BUF_ADDR_W` | Shared buffer read address |
-| `buf_rdata_i` | in | 32 | Shared buffer read data |
-| `num_verts_i` | in | 8 | Vertex count |
-| `out_valid_o` | out | 1 | Triangle valid |
-| `out_ready_i` | in | 1 | C ready |
-| `out_v0_x_o`, `out_v0_y_o`, `out_v0_z_o` | out | 32 each | Vertex 0, 16.16 |
-| `out_v1_x_o`, `out_v1_y_o`, `out_v1_z_o` | out | 32 each | Vertex 1, 16.16 |
-| `out_v2_x_o`, `out_v2_y_o`, `out_v2_z_o` | out | 32 each | Vertex 2, 16.16 |
-| `out_color_o` | out | 8 | Face color, RGB332 |
-| `out_last_o` | out | 1 | Last triangle |
-| `err_o` | out | 1 | Vertex index ≥ `num_verts_i` |
+| --- | --- | ---: | --- |
+| `clk_i` | in | 1 | Common pipeline clock. |
+| `rstn_i` | in | 1 | Synchronous active-low reset. Returns the controller to idle, clears error status, and resets both rotation banks to the default +15-degree X/Y view (Z identity). |
+| `start_i` | in | 1 | One-cycle frame request. Accepted only while idle with no current or latched error; busy requests are not queued. |
+| `busy_o` | out | 1 | High during clearing, the launch handshake with B, and the wait for frame completion. Check `error_o` as well before requesting another frame. |
+| `done_o` | out | 1 | Pulses for one cycle when a frame finishes without an error. |
+| `err_i` | in | 1 | Pipeline error indication. A sampled high latches `error_o`. |
+| `error_o` | out | 1 | Sticky error status. Blocks new frames and suppresses the success pulse until shared pipeline reset. Does not cancel a frame or retract a pending start handshake. |
+| `rot_wr_en_i` | in | 1 | Enables a write to one pending rotation register on the rising edge. |
+| `rot_wr_sel_i` | in | 3 | Unsigned selector: 0 = cos X, 1 = sin X, 2 = cos Y, 3 = sin Y, 4 = cos Z, 5 = sin Z. Writes to selectors 6 and 7 are ignored. |
+| `rot_wr_data_i` | in | 32 | Bit pattern of the signed 16.16 value to write. |
+| `cos_x_o` | out | 32 | Active cosine for rotation about X, signed 16.16. |
+| `sin_x_o` | out | 32 | Active sine for rotation about X, signed 16.16. |
+| `cos_y_o` | out | 32 | Active cosine for rotation about Y, signed 16.16. |
+| `sin_y_o` | out | 32 | Active sine for rotation about Y, signed 16.16. |
+| `cos_z_o` | out | 32 | Active cosine for rotation about Z, signed 16.16. |
+| `sin_z_o` | out | 32 | Active sine for rotation about Z, signed 16.16. |
+| `clr_start_o` | out | 1 | One-cycle request to the clear engine. The clear engine must accept the pulse. |
+| `clr_color_o` | out | 8 | Framebuffer clear color: RGB332 black (`0x00`). |
+| `clr_depth_o` | out | `DEPTH_W` | Depth clear value: all ones, the maximum depth in the [memory interface](../spec/memory_interface.md). |
+| `clr_done_i` | in | 1 | Clear engine confirms both buffers are cleared, per the memory backend's write completion contract. Block A waits for this before launching B. |
+| `frame_start_valid_o` | out | 1 | Requests that Block B begin a frame. Held high until the launch handshake is accepted. |
+| `frame_start_ready_i` | in | 1 | Block B can accept a frame request. One frame launches on a rising edge with ready and valid both high. B then controls when it fetches each triangle. |
+| `frame_done_i` | in | 1 | Downstream pipeline reports that the final triangle has finished and all frame writes are complete under the memory interface contract. Acceptance of the launch by B does not complete the frame. |
 
-### Block C: transform (single)
+### Block B: triangle fetch
 
-Scale/offset to 320x240 and depth range mapping (z −1..1 to 0..2^`DEPTH_W`−1), serial over the 3 vertices.
+The current prototype uses `triangle_fetch`. It reads a face count from header word 1023, traverses selected faces (12 in the cube), and reads IDs and XYZ from the separate synchronous asset ROM, and presents complete triangles to C. IDs remain 1-based, and the vertex count is fixed at 24.
+
+See [Block B documentation](block_b.md) for sequencing and implementation details. Directions are relative to this block; C lists one vertex lane.
 
 | Port | Dir | Width | Description |
-|---|---|---|---|
-| `in_valid_i` / `in_ready_o` | in / out | 1 | Handshake from B |
-| `in_v{0,1,2}_{x,y,z}_i` | in | 32 each | Vertices, 16.16 normalized |
-| `in_color_i` | in | 8 | Face color |
-| `in_last_i` | in | 1 | Last triangle |
-| `out_valid_o` / `out_ready_i` | out / in | 1 | Handshake to D |
-| `out_v{0,1,2}_x_o` | out | 32 each | Screen x, 16.16 (0..320) |
-| `out_v{0,1,2}_y_o` | out | 32 each | Screen y, 16.16 (0..240) |
-| `out_v{0,1,2}_z_o` | out | `DEPTH_W` each | Mapped depth |
-| `out_color_o` | out | 8 | Face color |
-| `out_last_o` | out | 1 | Last triangle |
+| --- | --- | ---: | --- |
+| `clk_i` | in | 1 | Common pipeline clock. |
+| `rstn_i` | in | 1 | Synchronous active-low shared reset. Returns B to idle, clears the error and payload registers, and resets traversal to face 1. |
+| `frame_start_valid_i` | in | 1 | Frame request from A. A holds the request until B accepts it with ready and valid both high. |
+| `frame_start_ready_o` | out | 1 | High while B is idle and able to accept a frame request. Low during fetching, triangle presentation, and fault. |
+| `mem_addr_o` | out | 10 | Unsigned BRAM word address, connected to `asset_memory.addr`. |
+| `mem_data_i` | in | 32 | Returned BRAM word: an unsigned vertex ID or the bit pattern of a signed 16.16 coordinate, depending on the current read. |
+| `triangle_valid_o` | out | 1 | A complete triangle is available. Held high until C accepts it. |
+| `triangle_ready_i` | in | 1 | C can capture the complete triangle. A transfer occurs on a rising edge with ready and valid both high. |
+| `triangle_last_o` | out | 1 | High while presenting the final selected face within the header count. Travels with the triangle and remains stable during backpressure; low outside triangle presentation. |
+| `err_o` | out | 1 | Sticky malformed-header, empty-selection, or invalid-vertex-ID error. B stops fetching and requires shared reset before accepting another frame. Connects to A's `err_i`. |
+| `vertex_a_id_o` | out | 32 | Unsigned vertex ID in the first slot of the face, preserved as 1-based. |
+| `vertex_a_x_o` | out | 32 | Vertex A X coordinate, signed 16.16. |
+| `vertex_a_y_o` | out | 32 | Vertex A Y coordinate, signed 16.16. |
+| `vertex_a_z_o` | out | 32 | Vertex A Z coordinate, signed 16.16. |
+| `vertex_b_id_o` | out | 32 | Unsigned vertex ID in the second slot of the face, preserved as 1-based. |
+| `vertex_b_x_o` | out | 32 | Vertex B X coordinate, signed 16.16. |
+| `vertex_b_y_o` | out | 32 | Vertex B Y coordinate, signed 16.16. |
+| `vertex_b_z_o` | out | 32 | Vertex B Z coordinate, signed 16.16. |
+| `vertex_c_id_o` | out | 32 | Unsigned vertex ID in the third slot of the face, preserved as 1-based. |
+| `vertex_c_x_o` | out | 32 | Vertex C X coordinate, signed 16.16. |
+| `vertex_c_y_o` | out | 32 | Vertex C Y coordinate, signed 16.16. |
+| `vertex_c_z_o` | out | 32 | Vertex C Z coordinate, signed 16.16. |
+
+### Block C: vertex transform
+
+The current prototype uses `vertex_transform`, one vertex per instance. Three instances can transform the A/B/C slots in parallel. Each captures XYZ and the rotation coefficients, rotates X then Y then Z, and maps to screen XY and unsigned depth. `DEPTH_W` ranges from 1 to 16 and defaults to 8.
+
+See [Block C documentation](block_c.md) for sequencing and implementation details. Directions are relative to this block; C lists one vertex lane.
+
+| Port | Dir | Width | Description |
+| --- | --- | ---: | --- |
+| `clk_i` | in | 1 | Common pipeline clock. |
+| `rstn_i` | in | 1 | Active-low reset. Datapath and state reset synchronously; ready and output valid are suppressed whenever reset is low. |
+| `in_valid_i` | in | 1 | Input coordinates, coefficients, and metadata are available. Captured when input valid and ready are both high. |
+| `in_ready_o` | out | 1 | C is idle and can accept one vertex. Low while flushing, computing, or holding an output. |
+| `in_x_i` | in | 32 | Model-space X coordinate, signed 16.16. |
+| `in_y_i` | in | 32 | Model-space Y coordinate, signed 16.16. |
+| `in_z_i` | in | 32 | Model-space Z coordinate, signed 16.16. |
+| `in_id_i` | in | 32 | Unsigned vertex ID, preserved without modification. |
+| `in_last_i` | in | 1 | Marker that the vertex belongs to the last triangle of the frame. |
+| `cos_x_i` | in | 32 | Cosine for rotation about X, signed 16.16. |
+| `sin_x_i` | in | 32 | Sine for rotation about X, signed 16.16. |
+| `cos_y_i` | in | 32 | Cosine for rotation about Y, signed 16.16. |
+| `sin_y_i` | in | 32 | Sine for rotation about Y, signed 16.16. |
+| `cos_z_i` | in | 32 | Cosine for rotation about Z, signed 16.16. |
+| `sin_z_i` | in | 32 | Sine for rotation about Z, signed 16.16. |
+| `out_valid_o` | out | 1 | Transformed vertex is available. Asserted independently of downstream ready and held until accepted. |
+| `out_ready_i` | in | 1 | Downstream can capture the result. Acceptance requires output valid and ready both high. |
+| `out_x_o` | out | 32 | Screen X coordinate, signed 16.16. |
+| `out_y_o` | out | 32 | Screen Y coordinate, signed 16.16 with positive Y downward. |
+| `out_z_o` | out | `DEPTH_W` | Unsigned integer depth. |
+| `out_id_o` | out | 32 | Original unsigned vertex ID. |
+| `out_last_o` | out | 1 | Original last-triangle marker. Meaningful only with output valid. |
+
+Integration notes for A, B, and C:
+
+- A's frame-start valid/ready ports connect to B's corresponding frame-start ports. B reports invalid vertex IDs through A's `err_i`.
+- A supplies the six frame-stable rotation coefficients to each C instance. B supplies each vertex slot's XYZ and ID, plus the shared last-triangle marker.
+- The three C lanes require coordinated input acceptance and output assembly into one triangle. That wrapper is not included in the per-vertex C entity.
+- B and C currently have no face-color ports. The downstream D interface below still requires color, so color sourcing and the triangle adapter remain integration work.
+- A receives frame completion from downstream after the final triangle's writes complete; neither B returning idle nor a C output transfer alone completes the frame.
 
 ### Block D: triangle setup
 

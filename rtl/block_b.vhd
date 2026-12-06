@@ -1,4 +1,4 @@
--- Block B: fetch all 12 cube faces from the synchronous asset ROM.
+-- Block B: read face count from header word 1023, then fetch selected faces.
 -- Each face is assembled before presentation to C. A transfer occurs on
 -- an edge with triangle_valid_o and triangle_ready_i both high.
 library ieee;
@@ -7,11 +7,9 @@ use ieee.numeric_std.all;
 
 entity triangle_fetch is
   generic (
-    -- Which cube faces to fetch, bit f = face f.
-    -- Default = all 12, today's behaviour. The MVP sets "100000000001"
-    -- (faces 1 and 12). Selected faces are presented in ascending order and
-    -- triangle_last_o goes on the highest selected face.
-    FACE_MASK : std_logic_vector(1 to 12) := (others => '1')
+    -- Empty mask walks every face in the header. Nonempty masks are 1-based
+    -- filters; faces beyond the supplied mask are excluded.
+    FACE_MASK : std_logic_vector := ""
   );
   port (
     clk_i  : in std_logic;
@@ -44,58 +42,49 @@ entity triangle_fetch is
 end entity triangle_fetch;
 
 architecture rtl of triangle_fetch is
-  constant FACE_COUNT       : positive := 12;
   constant VERTEX_COUNT     : positive := 24;
-  constant FACE_BASE        : natural  := 144;
+  constant FACE_BASE        : natural := 144;
+  constant HEADER_ADDR      : natural := 1023;
+  constant TEXTURE_WORDS    : natural := 6 * 64;
+  constant MAX_FACES        : positive := (HEADER_ADDR-FACE_BASE-TEXTURE_WORDS)/3;
   constant WORDS_PER_FACE   : positive := 3;
   constant WORDS_PER_VERTEX : positive := 6;
 
-  -- Face selection, fixed at elaboration (a 12-entry table, not a search)
-  type face_tab_t is array (1 to FACE_COUNT) of natural range 1 to FACE_COUNT;
-
-  function find_first_face(m : std_logic_vector(1 to FACE_COUNT)) return natural is
+  function selected(f : positive) return boolean is
   begin
-    for f in 1 to FACE_COUNT loop
-      if m(f) = '1' then
-        return f;
-      end if;
-    end loop;
-    return 1;
+    if FACE_MASK'length = 0 then return true; end if;
+    if f > FACE_MASK'length then return false; end if;
+    if FACE_MASK'ascending then
+      return FACE_MASK(FACE_MASK'left + f - 1) = '1';
+    else
+      return FACE_MASK(FACE_MASK'left - f + 1) = '1';
+    end if;
   end function;
 
-  function find_last_face(m : std_logic_vector(1 to FACE_COUNT)) return natural is
+  -- All loops have static bounds for synthesis. Zero means none selected.
+  function next_selected(after_face, count : natural) return natural is
   begin
-    for f in FACE_COUNT downto 1 loop
-      if m(f) = '1' then
-        return f;
-      end if;
+    for f in 1 to MAX_FACES loop
+      if f > after_face and f <= count and selected(f) then return f; end if;
     end loop;
-    return FACE_COUNT;
+    return 0;
   end function;
 
-  -- NEXT(f) = next selected face above f (entries for unselected f are unused)
-  function next_table(m : std_logic_vector(1 to FACE_COUNT)) return face_tab_t is
-    variable t : face_tab_t := (others => 1);
+  function last_selected(count : natural) return natural is
   begin
-    for f in 1 to FACE_COUNT loop
-      for g in FACE_COUNT downto f + 1 loop
-        if m(g) = '1' then
-          t(f) := g;
-        end if;
-      end loop;
+    for f in MAX_FACES downto 1 loop
+      if f <= count and selected(f) then return f; end if;
     end loop;
-    return t;
+    return 0;
   end function;
 
-  constant FIRST_FACE : natural range 1 to FACE_COUNT := find_first_face(FACE_MASK);
-  constant LAST_FACE  : natural range 1 to FACE_COUNT := find_last_face(FACE_MASK);
-  constant NEXT_FACE  : face_tab_t := next_table(FACE_MASK);
-
-  type state_t is (IDLE, ID_ISSUE, ID_WAIT, ID_CAPTURE,
+  type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE, ID_ISSUE, ID_WAIT, ID_CAPTURE,
                   COORD_ISSUE, COORD_WAIT, COORD_CAPTURE,
                   PRESENT_TRIANGLE, FAULT);
   signal state : state_t;
-  signal face_id     : natural range 1 to FACE_COUNT;
+  signal face_id     : natural range 1 to MAX_FACES;
+  signal model_face_count : natural range 1 to MAX_FACES;
+  signal final_face : natural range 1 to MAX_FACES;
   signal vertex_slot : natural range 0 to 2;
   signal axis        : natural range 0 to 2;
   signal mem_addr_r   : unsigned(9 downto 0);
@@ -108,13 +97,11 @@ architecture rtl of triangle_fetch is
   signal vertex_ids : ids_t;
   signal coordinates : coords_t;
 begin
-  assert FACE_MASK /= (FACE_MASK'range => '0')
-    report "triangle_fetch: FACE_MASK selects no faces" severity failure;
   mem_addr_o <= mem_addr_r;
   frame_start_ready_o <= '1' when state = IDLE else '0';
   triangle_valid_o <= '1' when state = PRESENT_TRIANGLE else '0';
   triangle_last_o <= '1' when state = PRESENT_TRIANGLE
-                              and face_id = LAST_FACE else '0';
+                              and face_id = final_face else '0';
   err_o <= error_r;
 
   vertex_a_id_o <= vertex_ids(0);
@@ -132,11 +119,14 @@ begin
 
   process (clk_i)
     variable vid : unsigned(31 downto 0);
+    variable count, first, final : natural;
   begin
     if rising_edge(clk_i) then
       if rstn_i = '0' then
         state <= IDLE;
         face_id <= 1;
+        model_face_count <= 1;
+        final_face <= 1;
         vertex_slot <= 0;
         axis <= 0;
         mem_addr_r <= (others => '0');
@@ -148,10 +138,35 @@ begin
         case state is
           when IDLE =>
             if frame_start_valid_i = '1' then
-              face_id <= FIRST_FACE;
+              mem_addr_r <= to_unsigned(HEADER_ADDR, mem_addr_r'length);
               vertex_slot <= 0;
               axis <= 0;
-              state <= ID_ISSUE;
+              state <= HEADER_WAIT;
+            end if;
+
+          when HEADER_WAIT =>
+            state <= HEADER_CAPTURE;
+
+          when HEADER_CAPTURE =>
+            -- Check all 32 bits before integer conversion or narrowing.
+            if unsigned(mem_data_i) >= to_unsigned(1, 32) and
+               unsigned(mem_data_i) <= to_unsigned(MAX_FACES, 32) then
+              count := to_integer(unsigned(mem_data_i));
+              first := next_selected(0, count);
+              final := last_selected(count);
+              if first = 0 or final = 0 then
+                error_r <= '1';
+                state <= FAULT;
+              else
+                model_face_count <= count;
+                face_id <= first;
+                final_face <= final;
+                state <= ID_ISSUE;
+              end if;
+            else
+              -- Empty models are rejected: A has no empty-frame completion port.
+              error_r <= '1';
+              state <= FAULT;
             end if;
 
           when ID_ISSUE =>
@@ -203,10 +218,10 @@ begin
           when PRESENT_TRIANGLE =>
             -- Hold the entire payload, including last, until C accepts it.
             if triangle_ready_i = '1' then
-              if face_id = LAST_FACE then
+              if face_id = final_face then
                 state <= IDLE;
               else
-                face_id <= NEXT_FACE(face_id);
+                face_id <= next_selected(face_id, model_face_count);
                 vertex_slot <= 0;
                 axis <= 0;
                 state <= ID_ISSUE;

@@ -53,9 +53,13 @@ architecture rtl of command_controller is
   -- Selector order: cos X, sin X, cos Y, sin Y, cos Z, sin Z.
   type rotation_t is array (0 to 5) of signed(31 downto 0);
   constant ONE_Q16 : signed(31 downto 0) := to_signed(65536, 32);
-  constant IDENTITY_ROTATION : rotation_t := (
-    0 | 2 | 4 => ONE_Q16,
-    others    => (others => '0')
+  constant DEFAULT_ROTATION : rotation_t := (
+    -- Prototype view: +15 degrees about X and Y; Z stays identity.
+    -- round(cos(15 deg)*65536)=63303; round(sin(15 deg)*65536)=16962.
+    0 | 2 => to_signed(63303, 32),
+    1 | 3 => to_signed(16962, 32),
+    4 => ONE_Q16,
+    5 => (others => '0')
   );
   signal pending_rotation : rotation_t;
   signal active_rotation  : rotation_t;
@@ -84,8 +88,8 @@ begin
       if rstn_i = '0' then
         state <= IDLE;
         error_latched <= '0';
-        pending_rotation <= IDENTITY_ROTATION;
-        active_rotation  <= IDENTITY_ROTATION;
+        pending_rotation <= DEFAULT_ROTATION;
+        active_rotation  <= DEFAULT_ROTATION;
       else
         -- Keep any outstanding handshake intact on error. A shared reset
         -- is required before starting again; no abort/drain port is assumed.

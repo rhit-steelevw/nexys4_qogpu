@@ -41,7 +41,7 @@ SIM_TARGETS = sim-framebuffer sim-clear-engine sim-counter sim-bram sim-bram-w16
               sim-fx-mul sim-fx-mul-trunc sim-fx-pkg sim-frame-dump sim-tri-setup \
               sim-raster-scan sim-depth-interp sim-depth-interp-bypass sim-rasterizer \
               sim-depth-test sim-writeback sim-draw-pipeline sim-draw-pipeline-blue-first sim-gpu-top \
-              sim-command-controller sim-triangle-fetch sim-triangle-fetch-mask sim-vertex-transform \
+              sim-command-controller sim-triangle-fetch sim-triangle-fetch-header sim-triangle-fetch-mask sim-vertex-transform \
               sim-shade-pkg sim-triangle-transform sim-gpu-top-cube
 
 .PHONY: sim $(SIM_TARGETS) $(WAVE_TARGETS) synth-framebuffer synth-bram synth-fx-mul synth-tri-setup synth-rasterizer \
@@ -76,6 +76,9 @@ sim-command-controller:
 
 sim-triangle-fetch:
 	$(SIM) triangle_fetch_tb rtl/qogpu_pkg.vhd rtl/asset_memory.vhd rtl/block_b.vhd tb/triangle_fetch_tb.vhd
+
+sim-triangle-fetch-header:
+	$(SIM) triangle_fetch_header_tb rtl/asset_memory.vhd rtl/block_b.vhd tb/triangle_fetch_header_tb.vhd
 
 sim-triangle-fetch-mask:
 	$(SIM) triangle_fetch_mask_tb rtl/qogpu_pkg.vhd rtl/asset_memory.vhd rtl/block_b.vhd tb/triangle_fetch_mask_tb.vhd

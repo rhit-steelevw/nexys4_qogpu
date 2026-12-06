@@ -16,6 +16,7 @@ entity nexys_a7_top is
     -- passed to gpu_top. build_bit.tcl sets INIT_FILE to the
     -- absolute path of rtl/data/cube_init.txt (synthesis does not run in rtl/).
     SCENE     : string := "CUBE";
+    FACE_MASK : std_logic_vector := "100000000001"; -- "" renders all header faces
     INIT_FILE : string := "data/cube_init.txt"
   );
   port (
@@ -49,7 +50,7 @@ architecture rtl of nexys_a7_top is
   signal auto_done : std_logic := '0';
 begin
   u_gpu : entity work.gpu_top
-    generic map (SCENE => SCENE, INIT_FILE => INIT_FILE)
+    generic map (SCENE => SCENE, FACE_MASK => FACE_MASK, INIT_FILE => INIT_FILE)
     port map (
       clk => CLK100MHZ, rst_n => CPU_RESETN, start_i => start,
       vga_r => r3, vga_g => g3, vga_b => b2,

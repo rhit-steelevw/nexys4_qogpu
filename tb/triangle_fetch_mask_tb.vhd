@@ -70,7 +70,7 @@ begin
                    ", slot " & integer'image(s) & ", got " &
                    integer'image(to_integer(ids(s))) severity failure;
         end loop;
-        assert abs(ax) = 37837 and abs(ay) = 37837 and abs(az) = 37837
+        assert abs(ax) = 35945 and abs(ay) = 35945 and abs(az) = 35945
           report "wrong vertex A coordinates, triangle " & integer'image(n) severity failure;
         assert (last = '1') = (n = EXP_FACES'length - 1)
           report "last marker on wrong triangle, triangle " & integer'image(n) severity failure;

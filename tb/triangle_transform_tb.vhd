@@ -4,7 +4,7 @@
 -- identity coefficients (cos = 1.0, sin = 0):
 --   1. faces 1 and 12: six screen vertices and depths against an independent
 --      reference in this bench (X = (x + 1) * 160, Y = (1 - y) * 120 in 16.16,
---      depth = ((z_raw + 65536) * 255 + 65536) >> 17): expect 201 and 54
+--      depth = ((z_raw + 65536) * 255 + 65536) >> 17): expect 197 and 58
 --   2. out_ready_i low for 50 clocks after the first result: lanes hold, tri_ready_o
 --      stays low, no duplicate and no lost triangle
 --   3. two triangles back to back: order kept, out_last_o only on the second
@@ -24,9 +24,9 @@ architecture sim of triangle_transform_tb is
   constant CLK_PERIOD : time := 10 ns;
   constant ONE        : signed(31 downto 0) := to_signed(65536, 32);
   constant ZERO       : signed(31 downto 0) := (others => '0');
-  constant C577       : integer := 37837;   -- cube coordinate, 1/sqrt(3) in 16.16
+  constant CUBE_COMPONENT       : integer := 35945;   -- cube coordinate, 0.95/sqrt(3) in 16.16
 
-  -- vertex signs (x, y, z) of each triangle; raw coordinate = sign * C577
+  -- vertex signs (x, y, z) of each triangle; raw coordinate = sign * CUBE_COMPONENT
   type tri_t is array (0 to 2, 0 to 2) of integer;
   constant F1  : tri_t := ((-1, 1, 1), (1, 1, 1), (-1, -1, 1));      -- vertices 1, 2, 4
   constant F12 : tri_t := ((1, 1, -1), (-1, 1, -1), (1, -1, -1));    -- vertices 23, 24, 22
@@ -53,17 +53,17 @@ architecture sim of triangle_transform_tb is
 
   function exp_x(s : integer) return integer is
   begin
-    return (s * C577 + 65536) * 160;
+    return (s * CUBE_COMPONENT + 65536) * 160;
   end function;
 
   function exp_y(s : integer) return integer is
   begin
-    return (65536 - s * C577) * 120;
+    return (65536 - s * CUBE_COMPONENT) * 120;
   end function;
 
   function exp_z(s : integer) return integer is
   begin
-    return ((s * C577 + 65536) * 255 + 65536) / 131072;
+    return ((s * CUBE_COMPONENT + 65536) * 255 + 65536) / 131072;
   end function;
 begin
   clk <= not clk after CLK_PERIOD / 2 when not done;
@@ -113,9 +113,9 @@ begin
 
     procedure drive(t : tri_t; last : std_logic) is
     begin
-      ax <= to_signed(t(0, 0) * C577, 32); ay <= to_signed(t(0, 1) * C577, 32); az <= to_signed(t(0, 2) * C577, 32);
-      bx <= to_signed(t(1, 0) * C577, 32); by <= to_signed(t(1, 1) * C577, 32); bz <= to_signed(t(1, 2) * C577, 32);
-      cx <= to_signed(t(2, 0) * C577, 32); cy <= to_signed(t(2, 1) * C577, 32); cz <= to_signed(t(2, 2) * C577, 32);
+      ax <= to_signed(t(0, 0) * CUBE_COMPONENT, 32); ay <= to_signed(t(0, 1) * CUBE_COMPONENT, 32); az <= to_signed(t(0, 2) * CUBE_COMPONENT, 32);
+      bx <= to_signed(t(1, 0) * CUBE_COMPONENT, 32); by <= to_signed(t(1, 1) * CUBE_COMPONENT, 32); bz <= to_signed(t(1, 2) * CUBE_COMPONENT, 32);
+      cx <= to_signed(t(2, 0) * CUBE_COMPONENT, 32); cy <= to_signed(t(2, 1) * CUBE_COMPONENT, 32); cz <= to_signed(t(2, 2) * CUBE_COMPONENT, 32);
       tri_last <= last;
       tri_valid <= '1';
     end procedure;
@@ -169,7 +169,7 @@ begin
     tick;
 
     -- case 1: faces 1 and 12, reference values and depths
-    check(exp_z(1) = 201 and exp_z(-1) = 54, "reference depths");
+    check(exp_z(1) = 197 and exp_z(-1) = 58, "reference depths");
     base := log_cnt;
     send(F1, '0');
     wait_out(base + 1);

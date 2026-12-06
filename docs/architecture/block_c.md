@@ -14,7 +14,7 @@ Block C rotates a model-space vertex and converts it to screen coordinates and d
 
 C captures the coordinates, coefficients, ID, and marker together when its input valid/ready handshake succeeds. Later changes on the input buses do not affect the operation in progress. The ID and marker pass through unchanged; they do not participate in the arithmetic.
 
-The [asset generator](../../scripts/generate_cube_bram.py) normalizes the model about the origin using the maximum vertex radius before fixed-point encoding. For the cube, each original coordinate of ±1 becomes approximately ±1/sqrt(3), encoded as ±37837. C expects normalized geometry and coefficients representing a valid rotation. It does not normalize vertices or verify that each sine/cosine pair represents the same angle.
+The [asset generator](../../scripts/generate_cube_bram.py) normalizes the model about the origin using the maximum vertex radius to scale into a sphere of radius 0.95 before fixed-point encoding. For the cube, each original coordinate of ±1 becomes approximately ±0.95/sqrt(3), encoded as ±35945. C expects normalized geometry and coefficients representing a valid rotation. It does not normalize vertices or verify that each sine/cosine pair represents the same angle.
 
 ## Rotation arithmetic
 

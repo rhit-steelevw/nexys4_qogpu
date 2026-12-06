@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the cube BRAM image specified by docs/spec/memory_map.md.
+"""Generate the cube BRAM image specified by docs/architecture/spec/memory_map.md.
 
 One 32-bit binary word per line; line 1 is address 0. XYZ uses signed
-16.16 fixed point after mesh-wide normalization about the origin.
+16.16 fixed point after mesh-wide normalization to radius 0.95 about the origin.
 IDs remain 1-based. Textures are black (no texels were
 provided), and reserved storage is zero. No third-party packages required.
 """
@@ -11,40 +11,44 @@ import argparse
 import math
 from pathlib import Path
 
+NORMALIZATION_RADIUS = 0.95
 TEXTURE_SZ = 16
 BRAM_WORDS = 1024
 VERTEX_BASE = 0
 FACE_BASE = VERTEX_BASE + 24 * 6
-TEXTURE_BASE = FACE_BASE + 12 * 3
-RESERVED_BASE = TEXTURE_BASE + 6 * 64
+HEADER_ADDR = BRAM_WORDS - 1
+TEXTURE_WORDS = 6 * 64
+MAX_FACES = (HEADER_ADDR - FACE_BASE - TEXTURE_WORDS) // 3
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "rtl" / "data" / "cube_init.txt"
 
 # X, Y, Z, Xt, Yt, Texture_ID, in the supplied Ada vertex order.
+# Grass test: 1=top (+Y), 2=dirt bottom (-Y), 3=all four sides.
+# Side UVs have V=0 at +Y so the grass fringe stays at the upper edge.
 VERTICES = (
-    (-1,  1,  1,  0,  0, 1),
-    ( 1,  1,  1,  0, 15, 1),
-    ( 1, -1,  1, 15, 15, 1),
-    (-1, -1,  1, 15,  0, 1),
-    (-1,  1, -1,  0,  0, 2),
-    (-1,  1,  1,  0, 15, 2),
-    (-1, -1,  1, 15, 15, 2),
+    (-1,  1,  1,  0,  0, 3),
+    ( 1,  1,  1, 15,  0, 3),
+    ( 1, -1,  1, 15, 15, 3),
+    (-1, -1,  1,  0, 15, 3),
+    (-1,  1, -1,  0,  0, 3),
+    (-1,  1,  1, 15,  0, 3),
+    (-1, -1,  1, 15, 15, 3),
+    (-1, -1, -1,  0, 15, 3),
+    (-1, -1,  1,  0,  0, 2),
+    ( 1, -1,  1,  0, 15, 2),
+    ( 1, -1, -1, 15, 15, 2),
     (-1, -1, -1, 15,  0, 2),
-    (-1, -1,  1,  0,  0, 3),
-    ( 1, -1,  1,  0, 15, 3),
+    ( 1,  1,  1,  0,  0, 3),
+    ( 1,  1, -1, 15,  0, 3),
     ( 1, -1, -1, 15, 15, 3),
-    (-1, -1, -1, 15,  0, 3),
-    ( 1,  1,  1,  0,  0, 4),
-    ( 1,  1, -1,  0, 15, 4),
-    ( 1, -1, -1, 15, 15, 4),
-    ( 1, -1,  1, 15,  0, 4),
-    (-1,  1, -1,  0,  0, 5),
-    ( 1,  1, -1,  0, 15, 5),
-    ( 1,  1,  1, 15, 15, 5),
-    (-1,  1,  1, 15,  0, 5),
-    (-1, -1, -1,  0,  0, 6),
-    ( 1, -1, -1,  0, 15, 6),
-    ( 1,  1, -1, 15, 15, 6),
-    (-1,  1, -1, 15,  0, 6),
+    ( 1, -1,  1,  0, 15, 3),
+    (-1,  1, -1,  0,  0, 1),
+    ( 1,  1, -1,  0, 15, 1),
+    ( 1,  1,  1, 15, 15, 1),
+    (-1,  1,  1, 15,  0, 1),
+    (-1, -1, -1, 15, 15, 3),
+    ( 1, -1, -1,  0, 15, 3),
+    ( 1,  1, -1,  0,  0, 3),
+    (-1,  1, -1, 15,  0, 3),
 )
 
 FACES = (
@@ -62,29 +66,35 @@ def fixed_16_16(value):
     return scaled & 0xFFFFFFFF
 
 
-def normalize_mesh(vertices):
-    """Divide XYZ by the largest vertex radius; preserve all other fields.
+def normalize_mesh(vertices, target_radius=NORMALIZATION_RADIUS):
+    """Scale XYZ to the target maximum radius; preserve all other fields.
 
-    Matches Normalize_Mesh: no centering, and an all-zero mesh is unchanged.
+    Uses one shared scale factor, without centering; an all-zero mesh is unchanged.
     Normalization occurs in floating point before fixed-point quantization;
-    nearest rounding can place the encoded radius slightly above one.
+    the 0.95 target leaves margin for quantization and rotation rounding.
     """
+    if not math.isfinite(target_radius) or not 0 < target_radius <= 1:
+        raise ValueError("Target radius must be finite and in (0, 1]")
     radius = math.sqrt(max(
         (x*x + y*y + z*z for x, y, z, *_ in vertices), default=0.0
     ))
     if radius == 0.0:
         return tuple(vertices)
     return tuple(
-        (x / radius, y / radius, z / radius, u, v, texture_id)
+        (x * target_radius / radius, y * target_radius / radius,
+         z * target_radius / radius, u, v, texture_id)
         for x, y, z, u, v, texture_id in vertices
     )
 
 
-def build_image():
+def build_image(vertices=VERTICES, faces=FACES):
     words = [0] * BRAM_WORDS
-    if len(VERTICES) != 24 or len(FACES) != 12:
-        raise ValueError("The memory map requires 24 vertices and 12 faces")
-    for index, (x, y, z, u, v, texture_id) in enumerate(normalize_mesh(VERTICES)):
+    if not 1 <= len(vertices) <= 24:
+        raise ValueError("The vertex region supports 1 to 24 vertices")
+    if not 1 <= len(faces) <= MAX_FACES:
+        raise ValueError(f"Header face count must be 1 to {MAX_FACES}")
+    words[HEADER_ADDR] = len(faces)
+    for index, (x, y, z, u, v, texture_id) in enumerate(normalize_mesh(vertices)):
         if not (0 <= u < TEXTURE_SZ and 0 <= v < TEXTURE_SZ
                 and 1 <= texture_id <= 6):
             raise ValueError(f"Invalid attributes for vertex {index + 1}")
@@ -92,13 +102,13 @@ def build_image():
         words[base:base + 6] = [
             fixed_16_16(x), fixed_16_16(y), fixed_16_16(z), u, v, texture_id
         ]
-    for index, face in enumerate(FACES):
-        if len(face) != 3 or any(not 1 <= vertex_id <= 24 for vertex_id in face):
+    for index, face in enumerate(faces):
+        if len(face) != 3 or any(not 1 <= vertex_id <= len(vertices) for vertex_id in face):
             raise ValueError(f"Invalid vertex indices for face {index + 1}")
         base = FACE_BASE + 3 * index
         words[base:base + 3] = face
-    # Words 180..563: six zero-filled RGB332 textures (black).
-    # Words 564..1023: reserved, zero-filled.
+    # Textures start at FACE_BASE + 3*len(faces); reserve 384 zero words.
+    # All remaining words up to the fixed header are reserved and zero-filled.
     return words
 
 
@@ -112,7 +122,9 @@ def main():
     with args.output.open("w", encoding="ascii", newline="\n") as output:
         output.writelines(f"{word:032b}\n" for word in words)
     print(f"Wrote {len(words)} words to {args.output}")
-    print("Textures 180..563 and reserved words 564..1023 are zero-filled.")
+    print(f"Header word {HEADER_ADDR}: {len(FACES)} faces. "
+          f"Textures begin at word {FACE_BASE + 3 * len(FACES)}; "
+          "textures and reserved words are zero-filled.")
 
 
 if __name__ == "__main__":
