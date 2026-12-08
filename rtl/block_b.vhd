@@ -1,16 +1,15 @@
--- Block B: read face count from header word 1023, then fetch selected faces.
+-- Block B: read face count from header word 1023, then fetch every face 1..N.
 -- Each face is assembled before presentation to C. A transfer occurs on
 -- an edge with triangle_valid_o and triangle_ready_i both high.
+--
+-- E5 plan (docs/memos/e5_texturing_plan.md): B also fetches words 3..5 of each
+-- vertex record (Xt, Yt, TextureID) and exports the frame's texture base.
+-- FACE_MASK is removed: the header count alone decides which faces are drawn.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity triangle_fetch is
-  generic (
-    -- Empty mask walks every face in the header. Nonempty masks are 1-based
-    -- filters; faces beyond the supplied mask are excluded.
-    FACE_MASK : std_logic_vector := ""
-  );
   port (
     clk_i  : in std_logic;
     rstn_i : in std_logic; -- Synchronous active-low shared pipeline reset.
@@ -37,7 +36,19 @@ entity triangle_fetch is
     vertex_c_id_o : out unsigned(31 downto 0);
     vertex_c_x_o  : out signed(31 downto 0);
     vertex_c_y_o  : out signed(31 downto 0);
-    vertex_c_z_o  : out signed(31 downto 0)
+    vertex_c_z_o  : out signed(31 downto 0);
+
+    -- E5 attributes (new). Held with the triangle payload, like XYZ.
+    -- U/V are the raw texel-corner values 0..15 from words 3/4 of each record.
+    vertex_a_u_o, vertex_a_v_o : out unsigned(3 downto 0);
+    vertex_b_u_o, vertex_b_v_o : out unsigned(3 downto 0);
+    vertex_c_u_o, vertex_c_v_o : out unsigned(3 downto 0);
+    -- TextureID 1..6 of vertex A (word 5). One ID per triangle.
+    tex_id_o       : out unsigned(2 downto 0);
+    -- TEXTURE_BASE = 144 + 3*N for this frame's header count N. Latched at
+    -- HEADER_CAPTURE; stable for the whole frame because A only starts the next
+    -- frame after frame_done (all of this frame's fragments have left E5).
+    texture_base_o : out unsigned(9 downto 0)
   );
 end entity triangle_fetch;
 
@@ -50,43 +61,14 @@ architecture rtl of triangle_fetch is
   constant WORDS_PER_FACE   : positive := 3;
   constant WORDS_PER_VERTEX : positive := 6;
 
-  function selected(f : positive) return boolean is
-  begin
-    if FACE_MASK'length = 0 then return true; end if;
-    if f > FACE_MASK'length then return false; end if;
-    if FACE_MASK'ascending then
-      return FACE_MASK(FACE_MASK'left + f - 1) = '1';
-    else
-      return FACE_MASK(FACE_MASK'left - f + 1) = '1';
-    end if;
-  end function;
-
-  -- All loops have static bounds for synthesis. Zero means none selected.
-  function next_selected(after_face, count : natural) return natural is
-  begin
-    for f in 1 to MAX_FACES loop
-      if f > after_face and f <= count and selected(f) then return f; end if;
-    end loop;
-    return 0;
-  end function;
-
-  function last_selected(count : natural) return natural is
-  begin
-    for f in MAX_FACES downto 1 loop
-      if f <= count and selected(f) then return f; end if;
-    end loop;
-    return 0;
-  end function;
-
   type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE, ID_ISSUE, ID_WAIT, ID_CAPTURE,
                   COORD_ISSUE, COORD_WAIT, COORD_CAPTURE,
                   PRESENT_TRIANGLE, FAULT);
   signal state : state_t;
   signal face_id     : natural range 1 to MAX_FACES;
   signal model_face_count : natural range 1 to MAX_FACES;
-  signal final_face : natural range 1 to MAX_FACES;
   signal vertex_slot : natural range 0 to 2;
-  signal axis        : natural range 0 to 2;
+  signal axis        : natural range 0 to 5;   -- X, Y, Z, Xt, Yt, TextureID
   signal mem_addr_r   : unsigned(9 downto 0);
   signal vertex_base_r : unsigned(9 downto 0);
   signal error_r      : std_logic;
@@ -96,12 +78,17 @@ architecture rtl of triangle_fetch is
   type coords_t is array (0 to 2, 0 to 2) of signed(31 downto 0);
   signal vertex_ids : ids_t;
   signal coordinates : coords_t;
+
+  type uv_t is array (0 to 2) of unsigned(3 downto 0);
+  signal u_r, v_r       : uv_t;
+  signal tex_id_r       : unsigned(2 downto 0);
+  signal texture_base_r : unsigned(9 downto 0);
 begin
   mem_addr_o <= mem_addr_r;
   frame_start_ready_o <= '1' when state = IDLE else '0';
   triangle_valid_o <= '1' when state = PRESENT_TRIANGLE else '0';
   triangle_last_o <= '1' when state = PRESENT_TRIANGLE
-                              and face_id = final_face else '0';
+                              and face_id = model_face_count else '0';
   err_o <= error_r;
 
   vertex_a_id_o <= vertex_ids(0);
@@ -117,16 +104,25 @@ begin
   vertex_c_y_o <= coordinates(2, 1);
   vertex_c_z_o <= coordinates(2, 2);
 
+  vertex_a_u_o <= u_r(0);  vertex_a_v_o <= v_r(0);
+  vertex_b_u_o <= u_r(1);  vertex_b_v_o <= v_r(1);
+  vertex_c_u_o <= u_r(2);  vertex_c_v_o <= v_r(2);
+  tex_id_o       <= tex_id_r;
+  texture_base_o <= texture_base_r;
+
   process (clk_i)
     variable vid : unsigned(31 downto 0);
-    variable count, first, final : natural;
+    variable count : natural;
   begin
     if rising_edge(clk_i) then
       if rstn_i = '0' then
         state <= IDLE;
         face_id <= 1;
         model_face_count <= 1;
-        final_face <= 1;
+        u_r <= (others => (others => '0'));
+        v_r <= (others => (others => '0'));
+        tex_id_r <= (others => '0');
+        texture_base_r <= (others => '0');
         vertex_slot <= 0;
         axis <= 0;
         mem_addr_r <= (others => '0');
@@ -152,17 +148,10 @@ begin
             if unsigned(mem_data_i) >= to_unsigned(1, 32) and
                unsigned(mem_data_i) <= to_unsigned(MAX_FACES, 32) then
               count := to_integer(unsigned(mem_data_i));
-              first := next_selected(0, count);
-              final := last_selected(count);
-              if first = 0 or final = 0 then
-                error_r <= '1';
-                state <= FAULT;
-              else
-                model_face_count <= count;
-                face_id <= first;
-                final_face <= final;
-                state <= ID_ISSUE;
-              end if;
+              model_face_count <= count;
+              face_id <= 1;
+              texture_base_r <= to_unsigned(FACE_BASE + WORDS_PER_FACE * count, 10);
+              state <= ID_ISSUE;
             else
               -- Empty models are rejected: A has no empty-frame completion port.
               error_r <= '1';
@@ -204,8 +193,7 @@ begin
             state <= COORD_CAPTURE;
 
           when COORD_CAPTURE =>
-            coordinates(vertex_slot, axis) <= signed(mem_data_i);
-            if axis < 2 then
+            if axis < 5 then
               axis <= axis + 1;
               state <= COORD_ISSUE;
             elsif vertex_slot < 2 then
@@ -215,13 +203,39 @@ begin
               state <= PRESENT_TRIANGLE;
             end if;
 
+            case axis is
+              when 0 to 2 =>
+                coordinates(vertex_slot, axis) <= signed(mem_data_i);
+              when 3 | 4 =>
+                if unsigned(mem_data_i) > 15 then
+                  error_r <= '1';
+                  state <= FAULT;
+                elsif axis = 3 then
+                  u_r(vertex_slot) <= unsigned(mem_data_i(3 downto 0));
+                else
+                  v_r(vertex_slot) <= unsigned(mem_data_i(3 downto 0));
+                end if;
+              when 5 =>
+                if unsigned(mem_data_i) < 1 or unsigned(mem_data_i) > 6 then
+                  error_r <= '1';
+                  state <= FAULT;
+                elsif vertex_slot = 0 then
+                  tex_id_r <= unsigned(mem_data_i(2 downto 0));
+                else
+                  -- synthesis translate_off
+                  assert unsigned(mem_data_i(2 downto 0)) = tex_id_r
+                    report "triangle_fetch: texture ID differs across a face" severity error;
+                  -- synthesis translate_on
+                end if;
+            end case;
+
           when PRESENT_TRIANGLE =>
             -- Hold the entire payload, including last, until C accepts it.
             if triangle_ready_i = '1' then
-              if face_id = final_face then
+              if face_id = model_face_count then
                 state <= IDLE;
               else
-                face_id <= next_selected(face_id, model_face_count);
+                face_id <= face_id + 1;
                 vertex_slot <= 0;
                 axis <= 0;
                 state <= ID_ISSUE;

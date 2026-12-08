@@ -14,7 +14,11 @@
 -- ever changes, these joins become combinational loops.
 --
 -- Lane 0 = vertex A, lane 1 = B, lane 2 = C. last comes from lane 0.
--- Color is the constant BASE_COLOR (MVP: one red; shading happens at E5).
+-- E5 plan: out_color_o is the tag byte = texture ID of the triangle,
+-- zero-extended (texture_unit interprets it). U/V/texture ID do not go through
+-- the lanes: vertex_transform has no use for them, and the joins guarantee one
+-- triangle in this wrapper at a time (lane in_ready is low from acceptance until
+-- the result is released), so one side register per field is enough.
 -- Vertex IDs are dropped: Block D does not use them.
 library ieee;
 use ieee.std_logic_1164.all;
@@ -24,8 +28,7 @@ use work.qogpu_fx_pkg.all;
 
 entity triangle_transform is
   generic (
-    DEPTH_W    : positive range 1 to 16 := 8;
-    BASE_COLOR : pixel_t := x"E0"               -- RGB332 full red
+    DEPTH_W    : positive range 1 to 16 := 8
   );
   port (
     clk_i  : in std_logic;
@@ -38,6 +41,11 @@ entity triangle_transform is
     vertex_a_x_i, vertex_a_y_i, vertex_a_z_i    : in signed(31 downto 0);
     vertex_b_x_i, vertex_b_y_i, vertex_b_z_i    : in signed(31 downto 0);
     vertex_c_x_i, vertex_c_y_i, vertex_c_z_i    : in signed(31 downto 0);
+    -- E5 attributes from Block B (defaults keep triangle_transform_tb unchanged)
+    vertex_a_u_i, vertex_a_v_i : in unsigned(3 downto 0) := (others => '0');
+    vertex_b_u_i, vertex_b_v_i : in unsigned(3 downto 0) := (others => '0');
+    vertex_c_u_i, vertex_c_v_i : in unsigned(3 downto 0) := (others => '0');
+    tex_id_i                   : in unsigned(2 downto 0) := (others => '0');
     -- from Block A (identity for the MVP)
     cos_x_i, sin_x_i, cos_y_i, sin_y_i, cos_z_i, sin_z_i : in signed(31 downto 0);
     -- to Block D: same list as scene_stub
@@ -47,8 +55,11 @@ entity triangle_transform is
     out_v1_x_o, out_v1_y_o : out q16_t;
     out_v2_x_o, out_v2_y_o : out q16_t;
     out_v0_z_o, out_v1_z_o, out_v2_z_o : out unsigned(DEPTH_W - 1 downto 0);
-    out_color_o : out pixel_t;
-    out_last_o  : out std_logic
+    out_color_o : out pixel_t;                  -- tag byte: texture ID
+    out_last_o  : out std_logic;
+    out_v0_u_o, out_v0_v_o : out unsigned(3 downto 0);
+    out_v1_u_o, out_v1_v_o : out unsigned(3 downto 0);
+    out_v2_u_o, out_v2_v_o : out unsigned(3 downto 0)
   );
 end entity;
 
@@ -65,6 +76,9 @@ architecture rtl of triangle_transform is
   signal lane_in_valid, lane_in_ready   : std_logic_vector(0 to 2);
   signal lane_out_valid, lane_out_ready : std_logic_vector(0 to 2);
   signal all_in_ready, all_out_valid    : std_logic;
+  type uv_arr_t is array (0 to 2) of unsigned(3 downto 0);
+  signal u_r, v_r  : uv_arr_t := (others => (others => '0'));
+  signal tex_id_r  : unsigned(2 downto 0) := (others => '0');
 begin
   -- slot -> lane
   in_x  <= (vertex_a_x_i, vertex_b_x_i, vertex_c_x_i);
@@ -103,7 +117,25 @@ begin
   out_v1_x_o <= out_x(1);  out_v1_y_o <= out_y(1);  out_v1_z_o <= out_z(1);
   out_v2_x_o <= out_x(2);  out_v2_y_o <= out_y(2);  out_v2_z_o <= out_z(2);
   out_last_o  <= out_last(0);
-  out_color_o <= BASE_COLOR;
+  out_color_o <= "00000" & std_logic_vector(tex_id_r);
+  out_v0_u_o <= u_r(0);  out_v0_v_o <= v_r(0);
+  out_v1_u_o <= u_r(1);  out_v1_v_o <= v_r(1);
+  out_v2_u_o <= u_r(2);  out_v2_v_o <= v_r(2);
+
+  process (clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rstn_i = '0' then
+        u_r      <= (others => (others => '0'));
+        v_r      <= (others => (others => '0'));
+        tex_id_r <= (others => '0');
+      elsif tri_valid_i = '1' and all_in_ready = '1' then
+        u_r      <= (vertex_a_u_i, vertex_b_u_i, vertex_c_u_i);
+        v_r      <= (vertex_a_v_i, vertex_b_v_i, vertex_c_v_i);
+        tex_id_r <= tex_id_i;
+      end if;
+    end if;
+  end process;
 
   -- synthesis translate_off
   process (clk_i)

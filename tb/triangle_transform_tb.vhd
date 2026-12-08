@@ -31,11 +31,14 @@ architecture sim of triangle_transform_tb is
   constant F1  : tri_t := ((-1, 1, 1), (1, 1, 1), (-1, -1, 1));      -- vertices 1, 2, 4
   constant F12 : tri_t := ((1, 1, -1), (-1, 1, -1), (1, -1, -1));    -- vertices 23, 24, 22
 
+  type uv6_t is array (0 to 5) of unsigned(3 downto 0);   -- au, av, bu, bv, cu, cv
+
   type rec_t is record
     x, y  : integer_vector(0 to 2);
     z     : integer_vector(0 to 2);
     last  : std_logic;
     color : pixel_t;
+    uv    : uv6_t;
   end record;
   type log_t is array (0 to 15) of rec_t;
 
@@ -48,6 +51,9 @@ architecture sim of triangle_transform_tb is
   signal v0x, v0y, v1x, v1y, v2x, v2y : q16_t;
   signal z0, z1, z2 : unsigned(7 downto 0);
   signal color : pixel_t;
+  signal tex_id : unsigned(2 downto 0) := (others => '0');
+  signal au, av, bu, bv, cu, cv : unsigned(3 downto 0) := (others => '0');
+  signal ou0, ov0, ou1, ov1, ou2, ov2 : unsigned(3 downto 0);
   signal log_r   : log_t;
   signal log_cnt : natural := 0;
 
@@ -64,6 +70,18 @@ architecture sim of triangle_transform_tb is
   function exp_z(s : integer) return integer is
   begin
     return ((s * CUBE_COMPONENT + 65536) * 255 + 65536) / 131072;
+  end function;
+
+  function tag_of(t : tri_t) return unsigned is
+  begin
+    if t = F1 then return "011"; end if;
+    return "001";
+  end function;
+
+  function uv_of(t : tri_t) return uv6_t is
+  begin
+    if t = F1 then return (x"0", x"1", x"F", x"2", x"3", x"F"); end if;
+    return (x"F", x"E", x"4", x"D", x"C", x"5");
   end function;
 begin
   clk <= not clk after CLK_PERIOD / 2 when not done;
@@ -82,7 +100,11 @@ begin
       out_v0_x_o => v0x, out_v0_y_o => v0y, out_v1_x_o => v1x, out_v1_y_o => v1y,
       out_v2_x_o => v2x, out_v2_y_o => v2y,
       out_v0_z_o => z0, out_v1_z_o => z1, out_v2_z_o => z2,
-      out_color_o => color, out_last_o => out_last
+      out_color_o => color, out_last_o => out_last,
+      vertex_a_u_i => au, vertex_a_v_i => av, vertex_b_u_i => bu, vertex_b_v_i => bv,
+      vertex_c_u_i => cu, vertex_c_v_i => cv, tex_id_i => tex_id,
+      out_v0_u_o => ou0, out_v0_v_o => ov0, out_v1_u_o => ou1, out_v1_v_o => ov1,
+      out_v2_u_o => ou2, out_v2_v_o => ov2
     );
 
   -- logs every accepted output triangle
@@ -96,6 +118,7 @@ begin
         r.z := (to_integer(z0), to_integer(z1), to_integer(z2));
         r.last := out_last;
         r.color := color;
+        r.uv := (ou0, ov0, ou1, ov1, ou2, ov2);
         log_r(log_cnt mod 16) <= r;
         log_cnt <= log_cnt + 1;
       end if;
@@ -117,6 +140,8 @@ begin
       bx <= to_signed(t(1, 0) * CUBE_COMPONENT, 32); by <= to_signed(t(1, 1) * CUBE_COMPONENT, 32); bz <= to_signed(t(1, 2) * CUBE_COMPONENT, 32);
       cx <= to_signed(t(2, 0) * CUBE_COMPONENT, 32); cy <= to_signed(t(2, 1) * CUBE_COMPONENT, 32); cz <= to_signed(t(2, 2) * CUBE_COMPONENT, 32);
       tri_last <= last;
+      tex_id <= tag_of(t);
+      (au, av, bu, bv, cu, cv) <= uv_of(t);
       tri_valid <= '1';
     end procedure;
 
@@ -149,7 +174,8 @@ begin
         check(r.z(i) = exp_z(t(i, 2)), msg & ": Z" & integer'image(i));
       end loop;
       check(r.last = last, msg & ": last");
-      check(r.color = x"E0", msg & ": color");
+      check(r.color = std_logic_vector(resize(tag_of(t), 8)), msg & ": tag byte");
+      check(r.uv = uv_of(t), msg & ": U/V");
     end procedure;
 
     procedure wait_out(n : natural) is

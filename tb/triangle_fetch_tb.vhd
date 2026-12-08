@@ -32,6 +32,16 @@ architecture sim of triangle_fetch_tb is
     (-1,-1,-1), (1,-1,-1), (1,1,-1), (-1,1,-1)
   );
 
+  type uv_list_t is array (1 to 24) of natural;
+  -- Xt, Yt and TextureID from scripts/generate_cube_bram.py
+  constant U_EXP : uv_list_t := (0,15,15,0, 0,15,15,0, 0,0,15,15, 0,15,15,0, 0,0,15,15, 15,0,0,15);
+  constant V_EXP : uv_list_t := (0,0,15,15, 0,0,15,15, 0,15,15,0, 0,0,15,15, 0,15,15,0, 15,15,0,0);
+  constant T_EXP : uv_list_t := (3,3,3,3, 3,3,3,3, 2,2,2,2, 3,3,3,3, 1,1,1,1, 3,3,3,3);
+  type uv_t is array (0 to 2) of unsigned(3 downto 0);
+  signal u, v : uv_t;
+  signal tex_id : unsigned(2 downto 0);
+  signal texture_base : unsigned(9 downto 0);
+
   signal clk : std_logic := '0';
   signal rstn, start_valid, ready : std_logic := '0';
   signal start_ready, valid, last, err : std_logic;
@@ -71,7 +81,11 @@ begin
       vertex_b_id_o => ids(1), vertex_b_x_o => xyz(1,0),
       vertex_b_y_o => xyz(1,1), vertex_b_z_o => xyz(1,2),
       vertex_c_id_o => ids(2), vertex_c_x_o => xyz(2,0),
-      vertex_c_y_o => xyz(2,1), vertex_c_z_o => xyz(2,2)
+      vertex_c_y_o => xyz(2,1), vertex_c_z_o => xyz(2,2),
+      vertex_a_u_o => u(0), vertex_a_v_o => v(0),
+      vertex_b_u_o => u(1), vertex_b_v_o => v(1),
+      vertex_c_u_o => u(2), vertex_c_v_o => v(2),
+      tex_id_o => tex_id, texture_base_o => texture_base
     );
 
   scoreboard : process
@@ -105,7 +119,11 @@ begin
                      ", slot " & integer'image(slot) &
                      ", axis " & integer'image(axis) severity failure;
           end loop;
+          assert u(slot) = U_EXP(FACES(face)(slot)) and v(slot) = V_EXP(FACES(face)(slot))
+            report "Wrong U/V, face " & integer'image(face+1) severity failure;
         end loop;
+        assert tex_id = T_EXP(FACES(face)(0)) and texture_base = 180
+          report "Wrong texture ID or base, face " & integer'image(face+1) severity failure;
         assert (last = '1') = (face = 11)
           report "Last marker does not match face 12" severity failure;
         if ready = '1' then
@@ -253,6 +271,26 @@ begin
       end loop;
     end loop;
     report "Invalid IDs 0, 25 and 0xFFFFFFFF in all three slots passed";
+
+    -- vertex 1 record: word 3 = Xt, word 4 = Yt, word 5 = TextureID
+    for test in 0 to 3 loop
+      reset_dut;
+      case test is
+        when 0 => bad_addr <= to_unsigned(3, 10); bad_value <= x"00000010";
+        when 1 => bad_addr <= to_unsigned(4, 10); bad_value <= x"80000000";
+        when 2 => bad_addr <= to_unsigned(5, 10); bad_value <= x"00000000";
+        when others => bad_addr <= to_unsigned(5, 10); bad_value <= x"00000007";
+      end case;
+      inject <= '1';
+      start_frame;
+      for cycle in 1 to 100 loop
+        exit when err = '1';
+        tick;
+      end loop;
+      assert err = '1' and valid = '0' and transfers = 0
+        report "Bad U, V or texture ID did not fault" severity failure;
+    end loop;
+    report "Bad U, V and texture ID words passed";
     reset_dut;
     run_frame(2);
     report "Reset after fault and full-frame recovery passed";

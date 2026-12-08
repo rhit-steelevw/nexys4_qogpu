@@ -61,8 +61,8 @@ All directions are relative to Block B. Inputs are sampled on rising edges of `c
 | `mem_data_i` | Input | 32 | Returned BRAM word: an unsigned vertex ID or the bit pattern of a signed 16.16 coordinate, depending on the current read. |
 | `triangle_valid_o` | Output | 1 | A complete triangle is available. Held high until C accepts it. |
 | `triangle_ready_i` | Input | 1 | C can capture the complete triangle. A transfer occurs on a rising edge with ready and valid both high. |
-| `triangle_last_o` | Output | 1 | High while presenting the final selected face within the header count. Travels with the triangle and remains stable during backpressure; low outside triangle presentation. |
-| `err_o` | Output | 1 | Sticky malformed-header, empty-selection, or invalid-vertex-ID error. B stops fetching and requires shared reset before accepting another frame. Connects to A's `err_i`. |
+| `triangle_last_o` | Output | 1 | High while presenting face N, the header's last face. Travels with the triangle and remains stable during backpressure; low outside triangle presentation. |
+| `err_o` | Output | 1 | Sticky malformed-header or invalid-vertex-ID error. B stops fetching and requires shared reset before accepting another frame. Connects to A's `err_i`. |
 | `vertex_a_id_o` | Output | 32 | Unsigned vertex ID in the first slot of the face, preserved as 1-based. |
 | `vertex_a_x_o` | Output | 32 | Vertex A X coordinate, signed 16.16. |
 | `vertex_a_y_o` | Output | 32 | Vertex A Y coordinate, signed 16.16. |
@@ -81,21 +81,27 @@ The payload buses may contain incomplete or previously assembled data while `tri
 ## Frame sequence and errors
 
 1. Accept the frame request from [Block A](block_a.md), which has already cleared the buffers and captured the active rotation.
-2. Read and validate the header, then begin with the first selected face. Fetch each of its three vertex IDs and the corresponding XYZ coordinates.
+2. Read and validate the header, then begin with face 1. Fetch each of its three vertex IDs and the corresponding XYZ coordinates.
 3. Present the complete triangle to C and wait for acceptance.
 4. Repeat for the next face, preserving face-table order and the vertex order within each face.
-5. Mark the final selected face within the header count as the last triangle and return to idle after C accepts it.
+5. Mark face N as the last triangle and return to idle after C accepts it.
 
 Returning to idle means B has finished fetching, not that the frame has finished rendering. A waits for completion from the downstream pipeline before starting another frame. The last-triangle marker must still reach completion logic if the final triangle is culled or produces no pixels. Rotation coefficients come directly from A and stay unchanged for that frame; B does not store or modify them.
 
-A zero/oversized header, a mask selecting no faces within the header count, or an ID outside 1–24 causes B to enter `FAULT` and assert `err_o`. B checks the full ID before converting it to an integer or computing its vertex address. It does not present the partly assembled triangle as valid. Previously accepted triangles may remain in flight; recovery requires shared pipeline reset rather than a new start request.
+A zero/oversized header or an ID outside 1–24 causes B to enter `FAULT` and assert `err_o`. B checks the full ID before converting it to an integer or computing its vertex address. It does not present the partly assembled triangle as valid. Previously accepted triangles may remain in flight; recovery requires shared pipeline reset rather than a new start request.
 
-## Face filtering and future geometry support
+## Future geometry support
 
-The optional unconstrained `FACE_MASK` generic filters faces within the header count. Its default is an empty string (`""`), which walks all faces. A nonempty mask maps its leftmost element to face 1; only set bits within the header count are selected, and faces beyond the mask length are excluded. The last marker belongs to the highest selected face. Selecting no faces is a runtime fault because A has no empty-frame completion port.
+`FACE_MASK` was removed (E5 plan, [e5_texturing_plan.md](../memos/e5_texturing_plan.md)): B always draws faces 1 to N of the header. For E5, B also reads words 3–5 of each vertex record (Xt, Yt, TextureID) and presents them with the triangle:
 
-The GPU and board wrappers retain the two-face demo default, `"100000000001"` (faces 1 and 12). Set their `FACE_MASK` to `""` to render the complete header-defined model. The header is the model count, not the count of set bits in the filter.
+| Port | Direction | Width | Description |
+| --- | --- | --- | --- |
+| `vertex_{a,b,c}_u_o`, `vertex_{a,b,c}_v_o` | Output | 4 | Vertex texture coordinates, 0–15. |
+| `tex_id_o` | Output | 3 | TextureID of vertex A, 1–6. |
+| `texture_base_o` | Output | 10 | 144 + 3N, latched with the header. |
+
+Xt or Yt above 15, or a TextureID outside 1–6, faults like a bad vertex ID. Differing IDs within a face only raise a simulation assertion.
 
 The [updated memory map](spec/memory_map.md) reserves 24 vertex records and up to 165 faces in the 1,024-word image, including six texture slots. Texture addresses move after the variable face table; the vertex and face bases do not move. More than 24 vertices, larger textures, or larger models still require additional layout metadata or a larger memory. The record formats and 1-based IDs are unchanged.
 
-The [header testbench](../../tb/triangle_fetch_header_tb.vhd) covers 1, 2, 12, 13, and 165 faces, header changes between frames, stalls, malformed counts, and recovery. Existing cube and mask tests remain applicable to the generated 12-face image. Run `make sim-triangle-fetch-header sim-triangle-fetch sim-triangle-fetch-mask` in a Vivado-configured terminal.
+The [header testbench](../../tb/triangle_fetch_header_tb.vhd) covers 1, 2, 12, 13, and 165 faces, header changes between frames, stalls, malformed counts, and recovery. The cube test remains applicable to the generated 12-face image. Run `make sim-triangle-fetch-header sim-triangle-fetch` in a Vivado-configured terminal.

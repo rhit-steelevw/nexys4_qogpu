@@ -1,8 +1,10 @@
 -- gpu_top.vhd : top level (RQ-99 Integration 2, Integration 3 front end)
 --
 -- SCENE = "CUBE" (default): Block A -> asset_memory -> Block B (triangle_fetch,
---   faces FACE_MASK) -> triangle_transform (Block C x3) -> draw_pipeline (D..E6,
---   SHADE on). A supplies the default +15-degree X/Y rotation; its write port is tied off.
+--   every face in the header) -> triangle_transform (Block C x3) -> draw_pipeline
+--   (D..E6, E5 = E5_MODE, SHADE on). A supplies the default +15-degree X/Y
+--   rotation; its write port is tied off until RQ-102 (XBUS).
+--   E5 reads texels from asset_memory port B; Block B reads geometry on port A.
 -- SCENE = "STUB": Block A -> scene_stub -> draw_pipeline (Integration 2 image).
 -- Both drive the same seam signals (s_*); only one generate exists.
 -- clear_engine + draw_pipeline share the framebuffer write port and, through
@@ -24,7 +26,7 @@ entity gpu_top is
     INTERP  : boolean := true;
     PIX_DIV : positive := 4;                 -- 100 MHz -> 25 MHz pixel enable
     SCENE     : string := "CUBE";                               -- "CUBE" | "STUB"
-    FACE_MASK : std_logic_vector := "100000000001";    -- MVP: faces 1 and 12
+    E5_MODE   : string := "TEXTURE";        -- CUBE only: "TEXTURE" | "FLAT" (fallback)
     INIT_FILE : string := "data/cube_init.txt"                  -- asset ROM image
   );
   port (
@@ -40,6 +42,13 @@ entity gpu_top is
 end entity gpu_top;
 
 architecture rtl of gpu_top is
+  -- STUB carries RGB332 in the tag byte, so its E5 must be PASS.
+  function e5_mode_for(scn, mode : string) return string is
+  begin
+    if scn = "STUB" then return "PASS"; end if;
+    return mode;
+  end function;
+
   signal rst_meta, rst_s : std_logic := '0';
   signal pix_cnt : natural range 0 to PIX_DIV - 1 := 0;
   signal pix_en  : std_logic;
@@ -61,6 +70,11 @@ architecture rtl of gpu_top is
   signal s_z0, s_z1, s_z2 : unsigned(DEPTH_W - 1 downto 0);
   signal s_color : pixel_t;
   signal s_last  : std_logic;
+  -- E5 seam (zero in the STUB scene)
+  signal s_u0, s_v0, s_u1, s_v1, s_u2, s_v2 : unsigned(3 downto 0) := (others => '0');
+  signal tex_addr     : unsigned(9 downto 0);
+  signal tex_data     : std_logic_vector(31 downto 0) := (others => '0');
+  signal texture_base : unsigned(9 downto 0) := (others => '0');
 
   -- draw_pipeline
   signal dp_fb_we : std_logic;
@@ -151,13 +165,15 @@ begin
     signal t_valid, t_ready, t_last : std_logic;
     signal va_id, vb_id, vc_id : unsigned(31 downto 0);
     signal va_x, va_y, va_z, vb_x, vb_y, vb_z, vc_x, vc_y, vc_z : signed(31 downto 0);
+    signal va_u, va_v, vb_u, vb_v, vc_u, vc_v : unsigned(3 downto 0);
+    signal b_tex_id : unsigned(2 downto 0);
   begin
     u_rom : entity work.asset_memory
       generic map (INIT_FILE => INIT_FILE)
-      port map (clk => clk, addr => rom_addr, data => rom_data);
+      port map (clk => clk, addr => rom_addr, data => rom_data,
+                addr_b => tex_addr, data_b => tex_data);      -- port B: E5 texels
 
     u_b : entity work.triangle_fetch
-      generic map (FACE_MASK => FACE_MASK)
       port map (
         clk_i => clk, rstn_i => rst_s,
         frame_start_valid_i => a_fs_valid, frame_start_ready_o => a_fs_ready,
@@ -166,7 +182,11 @@ begin
         triangle_last_o => t_last, err_o => b_err,
         vertex_a_id_o => va_id, vertex_a_x_o => va_x, vertex_a_y_o => va_y, vertex_a_z_o => va_z,
         vertex_b_id_o => vb_id, vertex_b_x_o => vb_x, vertex_b_y_o => vb_y, vertex_b_z_o => vb_z,
-        vertex_c_id_o => vc_id, vertex_c_x_o => vc_x, vertex_c_y_o => vc_y, vertex_c_z_o => vc_z
+        vertex_c_id_o => vc_id, vertex_c_x_o => vc_x, vertex_c_y_o => vc_y, vertex_c_z_o => vc_z,
+        vertex_a_u_o => va_u, vertex_a_v_o => va_v,
+        vertex_b_u_o => vb_u, vertex_b_v_o => vb_v,
+        vertex_c_u_o => vc_u, vertex_c_v_o => vc_v,
+        tex_id_o => b_tex_id, texture_base_o => texture_base
       );
 
     u_c : entity work.triangle_transform
@@ -178,6 +198,10 @@ begin
         vertex_a_x_i => va_x, vertex_a_y_i => va_y, vertex_a_z_i => va_z,
         vertex_b_x_i => vb_x, vertex_b_y_i => vb_y, vertex_b_z_i => vb_z,
         vertex_c_x_i => vc_x, vertex_c_y_i => vc_y, vertex_c_z_i => vc_z,
+        vertex_a_u_i => va_u, vertex_a_v_i => va_v,
+        vertex_b_u_i => vb_u, vertex_b_v_i => vb_v,
+        vertex_c_u_i => vc_u, vertex_c_v_i => vc_v,
+        tex_id_i => b_tex_id,
         cos_x_i => a_cos_x, sin_x_i => a_sin_x, cos_y_i => a_cos_y,
         sin_y_i => a_sin_y, cos_z_i => a_cos_z, sin_z_i => a_sin_z,
         out_valid_o => s_valid, out_ready_i => s_ready,
@@ -185,12 +209,16 @@ begin
         out_v1_x_o => s_v1x, out_v1_y_o => s_v1y,
         out_v2_x_o => s_v2x, out_v2_y_o => s_v2y,
         out_v0_z_o => s_z0, out_v1_z_o => s_z1, out_v2_z_o => s_z2,
-        out_color_o => s_color, out_last_o => s_last
+        out_color_o => s_color, out_last_o => s_last,
+        out_v0_u_o => s_u0, out_v0_v_o => s_v0,
+        out_v1_u_o => s_u1, out_v1_v_o => s_v1,
+        out_v2_u_o => s_u2, out_v2_v_o => s_v2
       );
   end generate;
 
   u_dp : entity work.draw_pipeline
-    generic map (DEPTH_W => DEPTH_W, INTERP => INTERP, SHADE => SCENE = "CUBE")
+    generic map (DEPTH_W => DEPTH_W, INTERP => INTERP, SHADE => SCENE = "CUBE",
+                 E5_MODE => e5_mode_for(SCENE, E5_MODE))
     port map (
       clk_i => clk, rst_n_i => rst_s,
       in_valid_i => s_valid, in_ready_o => s_ready,
@@ -199,6 +227,10 @@ begin
       in_v2_x_i => s_v2x, in_v2_y_i => s_v2y,
       in_v0_z_i => s_z0, in_v1_z_i => s_z1, in_v2_z_i => s_z2,
       in_color_i => s_color, in_last_i => s_last,
+      in_v0_u_i => s_u0, in_v0_v_i => s_v0,
+      in_v1_u_i => s_u1, in_v1_v_i => s_v1,
+      in_v2_u_i => s_u2, in_v2_v_i => s_v2,
+      tex_addr_o => tex_addr, tex_data_i => tex_data, texture_base_i => texture_base,
       fb_we_o => dp_fb_we, fb_waddr_o => dp_fb_addr, fb_wdata_o => dp_fb_data,
       e4_req_o => reqs(MEM_CLIENT_E4), e4_req_ready_i => readys(MEM_CLIENT_E4),
       mem_rsp_i => mem_rsp,

@@ -107,6 +107,8 @@ begin
   scan.z     <= t.z;
   scan.area2 <= t.area2;
   scan.color <= t.color;
+  scan.u     <= t.u;
+  scan.v     <= t.v;
   out_scan_o <= scan;
 
   process (clk_i)

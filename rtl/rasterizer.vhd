@@ -44,6 +44,8 @@ entity rasterizer is
     out_eot_o   : out std_logic;
     out_eof_o   : out std_logic;
     out_color_o : out pixel_t;
+    out_u_o     : out uv44_t;            -- E5 plan: from E3, 4.4 fixed point
+    out_v_o     : out uv44_t;
     tri_done_i  : in  std_logic          -- from E6 (H1)
   );
 end entity;
@@ -95,6 +97,7 @@ begin
       out_valid_o => out_valid_o, out_ready_i => out_ready_i,
       out_px_o => out_px_o, out_py_o => out_py_o, out_z_o => out_z_o,
       out_kill_o => out_kill_o, out_eot_o => out_eot_o, out_eof_o => out_eof_o,
-      out_color_o => out_color_o
+      out_color_o => out_color_o,
+      out_u_o => out_u_o, out_v_o => out_v_o
     );
 end architecture;

@@ -27,6 +27,14 @@ package raster_pkg is
   type b_arr3_t     is array (0 to 2) of b_t;
   type depth_arr3_t is array (0 to 2) of depth_t;
 
+  -- E5 plan: per-vertex texture coordinates, raw texel-corner values 0..15
+  -- (memory_map.md words 3/4). Interpolated by E3 into 4.4 fixed point (uv44_t).
+  constant UV_RAW_W : positive := 4;
+  constant UV44_W   : positive := 8;    -- = E4's UV_W, so depth_test is unchanged
+  subtype uv_raw_t  is unsigned(UV_RAW_W - 1 downto 0);
+  subtype uv44_t    is unsigned(UV44_W - 1 downto 0);
+  type uv_arr3_t is array (0 to 2) of uv_raw_t;
+
   -- One triangle after setup: everything E1/E2/E3 and E6 need.
   -- Index i of a/b/tl is edge i, from vertex i to vertex (i+1) mod 3.
   type tri_t is record
@@ -38,7 +46,9 @@ package raster_pkg is
     tl     : std_logic_vector(2 downto 0);  -- top-left flag per edge (rule 11), bit i = edge i
     xmin, xmax : fb_x_t;    -- bounding box, clamped to 0..319 (rule 8)
     ymin, ymax : fb_y_t;    -- clamped to 0..239
-    color  : pixel_t;       -- RGB332, flat per triangle
+    color  : pixel_t;       -- per-triangle tag: RGB332 (E5 PASS) or texture ID (FLAT/TEXTURE)
+    u, v   : uv_arr3_t;     -- E5: vertex texture coords; rule 12 negates, never reorders,
+                            -- so index i stays vertex i (no swap needed)
     last   : std_logic;     -- last triangle of the frame
     empty  : std_logic;     -- area2 = 0: emit no pixels (only sent when last = '1')
   end record;
@@ -56,6 +66,8 @@ package raster_pkg is
     ymin => (others => '0'),
     ymax => (others => '0'),
     color => (others => '0'),
+    u => (others => (others => '0')),
+    v => (others => (others => '0')),
     last => '0',
     empty => '0'
   );
@@ -76,6 +88,7 @@ package raster_pkg is
     z     : depth_arr3_t;   -- vertex depths for rule 10
     area2 : area_t;
     color : pixel_t;
+    u, v  : uv_arr3_t;      -- E5: carried for E3 UV interpolation, like z
   end record;
 
   constant SCAN_ZERO : scan_t := (
@@ -87,6 +100,8 @@ package raster_pkg is
     eof => '0',
     z  => (others => (others => '0')),
     area2 => (others => '0'),
-    color => (others => '0')
+    color => (others => '0'),
+    u => (others => (others => '0')),
+    v => (others => (others => '0'))
   );
 end package;

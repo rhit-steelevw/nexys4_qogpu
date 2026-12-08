@@ -1,7 +1,9 @@
--- gpu_top_cube_tb: Integration 3 end to end (SCENE = "CUBE"), checked at the VGA pins.
--- Full chain A -> asset ROM -> B (faces 1 and 12) -> triangle_transform -> D..E6
--- (depth cue on) -> framebuffer -> VGA. Default +15-degree X/Y rotation. Expected image replaces the
--- Integration 3 plan, "Scene". Same capture method as gpu_top_tb (below).
+-- gpu_top_cube_tb: end to end (SCENE = "CUBE"), checked at the VGA pins.
+-- Full chain A -> asset ROM -> B (all header faces) -> triangle_transform -> D..E4
+-- -> E5 (E5_MODE, depth cue on) -> E6 -> framebuffer -> VGA. Default +15-degree
+-- X/Y rotation. Same capture method as gpu_top_tb (below).
+-- E5 plan: the MVP's five pixel checks (faces 1 and 12) were removed with
+-- FACE_MASK. gpu_top_cube_flat_tb reruns this in FLAT mode.
 -- Starts one frame, waits for frame_done_o, then samples vga_r/g/b over one
 -- full active frame (every second pixel of every second line undoes the 2x
 -- doubling) and writes the 320x240 image to gpu_top.hex, same format as
@@ -16,6 +18,11 @@ use std.textio.all;
 use work.qogpu_pkg.all;
 
 entity gpu_top_cube_tb is
+  generic (
+    E5_MODE   : string := "TEXTURE";
+    DUMP_FILE : string := "gpu_top_cube.hex";
+    TB_NAME   : string := "gpu_top_cube_tb"
+  );
 end entity;
 
 architecture sim of gpu_top_cube_tb is
@@ -23,9 +30,8 @@ architecture sim of gpu_top_cube_tb is
   constant PIX_DIV    : natural := 4;
   constant H_TOTAL    : natural := 800;
   constant LINES_TO_FRAME : natural := 525 - 490;
-  constant NEAR  : pixel_t := x"C0";   -- face 12, sampled near depths (red 6 of 7)
-  constant FAR   : pixel_t := x"80";   -- face 1,  sampled far depths (red 4 of 7)
-  constant BLACK : pixel_t := x"00";
+  constant BLACK   : pixel_t := x"00";
+  constant MAGENTA : pixel_t := x"E3";   -- FLAT_PALETTE debug colour: texture ID missing
 
   type image_t is array (0 to FB_PIXELS - 1) of pixel_t;
 
@@ -39,7 +45,7 @@ begin
   clk <= not clk after CLK_PERIOD / 2 when not done;
 
   dut : entity work.gpu_top
-    generic map (SCENE => "CUBE", FACE_MASK => "100000000001")
+    generic map (SCENE => "CUBE", E5_MODE => E5_MODE)
     port map (
       clk => clk, rst_n => rst_n, start_i => start,
       vga_r => vga_r, vga_g => vga_g, vga_b => vga_b,
@@ -52,7 +58,7 @@ begin
     variable img    : image_t;
     variable n, prev_n : natural;
     variable row    : line;
-    file output     : text open write_mode is "gpu_top_cube.hex";
+    file output     : text open write_mode is DUMP_FILE;
 
     procedure expect_pixel(x, y : natural; exp : pixel_t; name : string) is
     begin
@@ -101,11 +107,33 @@ begin
       end loop;
     end loop;
 
-    expect_pixel(160, 100, NEAR,  "P1 overlap (face 12 in front)");
-    expect_pixel(120, 170, FAR,   "P2 face 1 only");
-    expect_pixel(200, 100, NEAR,  "P3 face 12 only");
-    expect_pixel(160, 170, BLACK, "P4 empty bottom wedge");
-    expect_pixel( 20,  20, BLACK, "P5 outside the square");
+    expect_pixel( 20,  20, BLACK, "corner outside the cube");
+    -- one pixel per visible surface; values from the numeric contract rules
+    if E5_MODE = "TEXTURE" then
+      expect_pixel(107, 123, x"8C", "front, face 11");
+      expect_pixel(167,  81, x"68", "front, face 12");
+      expect_pixel(234, 134, x"20", "right, face 8");
+      expect_pixel(175, 177, x"8C", "bottom, face 6");
+      expect_pixel(140,  39, x"28", "top, face 9");
+    else
+      expect_pixel(107, 123, x"88", "front, face 11");
+      expect_pixel(167,  81, x"88", "front, face 12");
+      expect_pixel(234, 134, x"88", "right, face 8");
+      expect_pixel(175, 177, x"64", "bottom, face 6");
+      expect_pixel(140,  39, x"14", "top, face 9");
+    end if;
+
+    n := 0;
+    prev_n := 0;                                   -- reused: magenta count
+    for i in 0 to FB_PIXELS - 1 loop
+      if img(i) = MAGENTA then prev_n := prev_n + 1; end if;
+      if img(i) /= BLACK then n := n + 1; end if;
+    end loop;
+    if prev_n > 0 then
+      errors := errors + 1;
+      report integer'image(prev_n) & " magenta pixels: texture ID not plumbed" severity error;
+    end if;
+    report TB_NAME & ": " & integer'image(n) & " non-black pixels (E5_MODE=" & E5_MODE & ")";
 
     for i in 0 to FB_PIXELS - 1 loop
       hwrite(row, img(i));
@@ -114,7 +142,7 @@ begin
     file_close(output);
 
     if errors = 0 then
-      report "gpu_top_cube_tb: ALL TESTS PASSED";
+      report TB_NAME & ": ALL TESTS PASSED";
     else
       report "FAIL: errors=" & integer'image(errors) severity failure;
     end if;

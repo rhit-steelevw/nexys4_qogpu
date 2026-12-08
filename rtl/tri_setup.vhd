@@ -40,6 +40,11 @@ entity tri_setup is
     in_v2_x_i, in_v2_y_i : in q16_t;
     in_v0_z_i, in_v1_z_i, in_v2_z_i : in unsigned(DEPTH_W - 1 downto 0);
     in_color_i : in  pixel_t;
+    -- E5: vertex texture coordinates. Defaulted so scene_stub and tri_setup_tb
+    -- still elaborate unchanged.
+    in_v0_u_i, in_v0_v_i : in uv_raw_t := (others => '0');
+    in_v1_u_i, in_v1_v_i : in uv_raw_t := (others => '0');
+    in_v2_u_i, in_v2_v_i : in uv_raw_t := (others => '0');
     in_last_i  : in  std_logic;
     -- to E1
     out_valid_o : out std_logic;
@@ -119,6 +124,8 @@ begin
               t.z(1)  <= resize(in_v1_z_i, DEPTH_MAX_W);
               t.z(2)  <= resize(in_v2_z_i, DEPTH_MAX_W);
               t.color <= in_color_i;
+              t.u     <= (in_v0_u_i, in_v1_u_i, in_v2_u_i);
+              t.v     <= (in_v0_v_i, in_v1_v_i, in_v2_v_i);
               t.last  <= in_last_i;
               state   <= EDGE;
             end if;

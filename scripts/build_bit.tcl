@@ -28,16 +28,22 @@ if {![file exists $init_file]} {
     puts "build_bit: missing $init_file"
     exit 2
 }
-synth_design -top $top -part $part -generic "INIT_FILE=$init_file"
-report_utilization -file [file join $out ${top}_util_synth.rpt]
+set generics [list -generic "INIT_FILE=$init_file"]
+set name $top
+if {[info exists ::env(E5_MODE)]} {
+    lappend generics -generic "E5_MODE=$::env(E5_MODE)"
+    append name _[string tolower $::env(E5_MODE)]
+}
+synth_design -top $top -part $part {*}$generics
+report_utilization -file [file join $out ${name}_util_synth.rpt]
 
 opt_design
 place_design
 route_design
 
-report_timing_summary -file [file join $out ${top}_timing.rpt]
-report_utilization    -file [file join $out ${top}_util.rpt]
-report_drc            -file [file join $out ${top}_drc.rpt]
+report_timing_summary -file [file join $out ${name}_timing.rpt]
+report_utilization    -file [file join $out ${name}_util.rpt]
+report_drc            -file [file join $out ${name}_drc.rpt]
 
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 if {$wns < 0} {
@@ -45,6 +51,6 @@ if {$wns < 0} {
     exit 1
 }
 
-write_bitstream -force [file join $out ${top}.bit]
-puts "build_bit: wrote [file join $out ${top}.bit]"
+write_bitstream -force [file join $out ${name}.bit]
+puts "build_bit: wrote [file join $out ${name}.bit]"
 exit 0
