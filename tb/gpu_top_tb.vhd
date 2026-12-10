@@ -1,8 +1,7 @@
 -- gpu_top_tb: Integration 2 end to end, checked at the VGA pins.
--- Starts one frame, waits for frame_done_o, then samples vga_r/g/b over one
--- full active frame (every second pixel of every second line undoes the 2x
--- doubling) and writes the 320x240 image to gpu_top.hex, same format as
--- draw_pipeline.hex and two_triangles.hex.
+-- Captures frame A, confirms it stays visible during redraw, then captures
+-- the differently colored frame B. Each 320x240 capture samples every second
+-- VGA pixel and line to undo the 2x display scaling.
 -- Pixel (x, y) leaves the registered outputs 4 * ((V_TOTAL - V_SYNC_START + y)
 -- * H_TOTAL + x) clocks after vga_vs_n falls.
 library ieee;
@@ -30,26 +29,58 @@ architecture sim of gpu_top_tb is
   signal vga_r, vga_g : std_logic_vector(2 downto 0);
   signal vga_b : std_logic_vector(1 downto 0);
   signal vga_hs_n, vga_vs_n : std_logic;
-  signal busy, frame_done, err : std_logic;
-  signal done : boolean := false;
+  signal busy, frame_done, err, vblank_start, swap_pending : std_logic;
+  signal pending_seen : boolean := false;
+  signal done, first_committed : boolean := false;
 begin
   clk <= not clk after CLK_PERIOD / 2 when not done;
 
   dut : entity work.gpu_top
-    generic map (SCENE => "STUB")      -- NEW: keeps the byte-for-byte Integration 2 check
+    generic map (SCENE => "SWAP_TEST")
     port map (
       clk => clk, rst_n => rst_n, start_i => start,
       vga_r => vga_r, vga_g => vga_g, vga_b => vga_b,
       vga_hs_n => vga_hs_n, vga_vs_n => vga_vs_n,
-      busy_o => busy, frame_done_o => frame_done, error_o => err
+      busy_o => busy, frame_done_o => frame_done, error_o => err,
+      vblank_start_o => vblank_start, swap_pending_o => swap_pending
     );
+
+  -- A finished back buffer must stay invisible until vertical blank.
+  monitor_startup : process (clk)
+  begin
+    if rising_edge(clk) then
+      if rst_n = '1' and frame_done = '0' and vga_vs_n = '1' and not first_committed then
+        assert (vga_r & vga_g & vga_b) = BLACK
+          report "unfinished first frame leaked to VGA" severity failure;
+      end if;
+    end if;
+  end process;
+
+  monitor_swap : process
+    variable blank_at_edge : std_logic;
+    variable previous_done : std_logic := '0';
+  begin
+    wait until rising_edge(clk);
+    blank_at_edge := vblank_start;
+    if first_committed and swap_pending = '1' and blank_at_edge = '0' then
+      pending_seen <= true;
+    end if;
+    wait for 1 ns;
+    if frame_done = '1' and previous_done = '0' then
+      assert blank_at_edge = '1' report "bank swapped outside vertical blank" severity failure;
+    end if;
+    previous_done := frame_done;
+  end process;
 
   stim : process
     variable errors : natural := 0;
     variable img    : image_t;
     variable n, prev_n : natural;
+    variable expected, pixel : pixel_t;
+    variable changed : natural := 0;
     variable row    : line;
     file output     : text open write_mode is "gpu_top.hex";
+    file second     : text open write_mode is "gpu_top_second.hex";
 
     procedure expect_pixel(x, y : natural; exp : pixel_t; name : string) is
     begin
@@ -80,6 +111,8 @@ begin
     if frame_done /= '1' then
       report "FAIL: frame_done_o never rose" severity failure;
     end if;
+    first_committed <= true;
+    assert busy = '0' report "busy did not clear at the first swap" severity failure;
     assert err = '0' report "error_o set" severity failure;
 
     if vga_vs_n = '0' then
@@ -102,6 +135,60 @@ begin
     expect_pixel(100, 100, GREEN, "green only");
     expect_pixel(230, 60, BLUE, "blue only");
     expect_pixel(5, 5, BLACK, "background");
+
+    -- Start near the end of the visible frame. The imminent blank is too soon
+    -- for the redraw to finish. VGA must keep the prior image for another frame.
+    start <= '1';
+    wait until rising_edge(clk);
+    start <= '0';
+    wait for 1 ns;
+    assert busy = '1' and frame_done = '0' report "redraw was not accepted" severity failure;
+    wait until vga_vs_n = '0' for 2 ms;
+    assert vga_vs_n = '0' and busy = '1' and frame_done = '0'
+      report "unfinished redraw was not held across vertical blank" severity failure;
+    wait for 1 ns;
+
+    prev_n := 0;
+    for y in 0 to FB_H - 1 loop
+      for x in 0 to FB_W - 1 loop
+        n := PIX_DIV * ((LINES_TO_FRAME + 2 * y) * H_TOTAL + 2 * x);
+        wait for (n - prev_n) * CLK_PERIOD;
+        prev_n := n;
+        assert frame_done = '0' and busy = '1'
+          report "redraw committed during visible scan-out" severity failure;
+        assert (vga_r & vga_g & vga_b) = img(y * FB_W + x)
+          report "visible image changed while drawing the back buffer" severity failure;
+      end loop;
+    end loop;
+    wait until frame_done = '1' for 2 ms;
+    assert frame_done = '1' and busy = '0' and err = '0'
+      report "completed redraw did not swap at the next vertical blank" severity failure;
+
+    assert pending_seen report "finished back frame was never pending before vertical blank" severity failure;
+
+    wait until vga_vs_n = '0' for 2 ms;
+    assert vga_vs_n = '0' report "no VGA sync after the second swap" severity failure;
+    wait for 1 ns;
+    prev_n := 0;
+    for y in 0 to FB_H - 1 loop
+      for x in 0 to FB_W - 1 loop
+        n := PIX_DIV * ((LINES_TO_FRAME + 2 * y) * H_TOTAL + 2 * x);
+        wait for (n - prev_n) * CLK_PERIOD;
+        prev_n := n;
+        expected := img(y * FB_W + x);
+        if expected /= BLACK then
+          expected := expected xor x"E0";
+          changed := changed + 1;
+        end if;
+        pixel := vga_r & vga_g & vga_b;
+        assert pixel = expected report "second capture was stale or mixed" severity failure;
+        hwrite(row, pixel);
+        writeline(second, row);
+      end loop;
+    end loop;
+    assert changed > 0 report "the two test frames were identical" severity failure;
+    report "VGA kept frame A intact and showed complete frame B: " & integer'image(changed) & " pixels changed";
+    file_close(second);
 
     for i in 0 to FB_PIXELS - 1 loop
       hwrite(row, img(i));
