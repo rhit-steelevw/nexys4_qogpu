@@ -57,7 +57,6 @@ begin
       vsync_n_o => vs_n
     );
 
-  -- One system-clock pulse at the first pixel tick in vertical blank.
   vblank_start_o <= '1' when rst_n_i = '1' and pix_en_i = '1' and x = 0 and y = 480
                     else '0';
 

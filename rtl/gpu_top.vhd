@@ -12,7 +12,6 @@
 -- VGA reads the front color bank; clear and draw write the back color bank.
 -- Swap a completed frame at vertical blank. Depth is shared across frames.
 --
--- Existing board ports are unchanged. The two optional status outputs are for XBUS.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -163,7 +162,6 @@ begin
         out_v0_z_o => s_z0, out_v1_z_o => s_z1, out_v2_z_o => s_z2,
         out_color_o => stub_color, out_last_o => s_last
       );
-    -- The swap test adds red to the second frame so VGA can distinguish the banks.
     s_color <= (stub_color xor x"E0") when SCENE = "SWAP_TEST" and front_bank = '1' else stub_color;
     b_err <= '0';
   end generate;
@@ -298,8 +296,6 @@ begin
               vga_hs_n_o => vga_hs_n, vga_vs_n_o => vga_vs_n,
               vblank_start_o => vblank_start);
 
-  -- Once rendering finishes, the back bank is reserved until it is displayed.
-  -- Include a_done to cover the cycle before swap_pending is registered.
   start_accept <= start_i and rst_s and not (a_busy or a_done or swap_pending or a_err or b_err);
   process (clk)
   begin

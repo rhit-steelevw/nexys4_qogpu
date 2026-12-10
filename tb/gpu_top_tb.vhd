@@ -1,7 +1,4 @@
 -- gpu_top_tb: Integration 2 end to end, checked at the VGA pins.
--- Captures frame A, confirms it stays visible during redraw, then captures
--- the differently colored frame B. Each 320x240 capture samples every second
--- VGA pixel and line to undo the 2x display scaling.
 -- Pixel (x, y) leaves the registered outputs 4 * ((V_TOTAL - V_SYNC_START + y)
 -- * H_TOTAL + x) clocks after vga_vs_n falls.
 library ieee;
@@ -45,7 +42,6 @@ begin
       vblank_start_o => vblank_start, swap_pending_o => swap_pending
     );
 
-  -- A finished back buffer must stay invisible until vertical blank.
   monitor_startup : process (clk)
   begin
     if rising_edge(clk) then
@@ -136,8 +132,6 @@ begin
     expect_pixel(230, 60, BLUE, "blue only");
     expect_pixel(5, 5, BLACK, "background");
 
-    -- Start near the end of the visible frame. The imminent blank is too soon
-    -- for the redraw to finish. VGA must keep the prior image for another frame.
     start <= '1';
     wait until rising_edge(clk);
     start <= '0';
