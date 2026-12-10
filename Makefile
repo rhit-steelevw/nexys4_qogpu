@@ -29,7 +29,19 @@ FRONT_SRCS = rtl/fx_mul.vhd rtl/asset_memory.vhd rtl/block_b.vhd rtl/block_c.vhd
 TOP_SRCS   = $(PIPE_SRCS) $(FRONT_SRCS) rtl/framebuffer.vhd rtl/clear_engine.vhd rtl/mem_mux.vhd \
              rtl/mem_ctrl_bram.vhd rtl/vga_timing.vhd rtl/vga_scanout.vhd rtl/block_a.vhd \
              rtl/gpu_top.vhd
-BOARD_SRCS = $(TOP_SRCS) rtl/board/nexys_a7_top.vhd
+# NEORV32 SoC (RQ-40), pinned to the release the Ada crate checks.
+# Only the board build uses it: TOP_SRCS is shared with the sims and stays CPU-free.
+# build_bit.tcl reads files under third_party/neorv32/ into library "neorv32".
+# The ordered file list ships with NEORV32; the placeholder token is its RTL root.
+# (check) file name and placeholder token in the v1.13.6 checkout.
+# Needs sed, like the rm and mkdir in this Makefile (Git Bash or WSL on Windows).
+NEORV32_DIR  ?= third_party/neorv32
+NEORV32_TAG  := v1.13.6
+NEORV32_LIST := $(NEORV32_DIR)/rtl/file_list_core.f
+NEORV32_SRCS  = $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' \
+                  -e 's|\r$$||' -e 's|\$$NEORV32_HOME|$(NEORV32_DIR)|' $(NEORV32_LIST) 2>/dev/null)
+
+BOARD_SRCS = $(NEORV32_SRCS) $(TOP_SRCS) rtl/board/nexys_a7_top.vhd
 XDC        = constraints/nexys_a7_100t.xdc
 BIT        = $(VBATCH) -source scripts/build_bit.tcl -tclargs
 
@@ -46,9 +58,13 @@ SIM_TARGETS = sim-framebuffer sim-clear-engine sim-counter sim-bram sim-bram-w16
               sim-texture-pkg sim-texture-unit
 
 .PHONY: sim $(SIM_TARGETS) $(WAVE_TARGETS) synth-framebuffer synth-bram synth-fx-mul synth-tri-setup synth-rasterizer \
-        vectors tools build clean bit bit-flat program
+        vectors tools build clean bit bit-flat program neorv32-check
 
 sim: $(SIM_TARGETS)
+
+neorv32-check:
+	@test "$$(git -C $(NEORV32_DIR) describe --tags --exact-match 2>/dev/null)" = "$(NEORV32_TAG)" \
+	  || { echo "neorv32-check: $(NEORV32_DIR) is not at $(NEORV32_TAG)"; exit 1; }
 
 sim-framebuffer:
 	$(SIM) framebuffer_tb $(FB_SRCS) tb/framebuffer_tb.vhd
@@ -111,7 +127,7 @@ bit:
 
 # fallback bitstream: nexys_a7_top_flat.bit
 bit-flat: export E5_MODE = FLAT
-bit-flat:
+bit-flat: neorv32-check
 	$(BIT) nexys_a7_top $(PART) $(XDC) $(BOARD_SRCS)
 
 program:

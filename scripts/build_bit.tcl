@@ -3,8 +3,10 @@
 #   vivado -mode batch -nojournal -nolog -notrace -source scripts/build_bit.tcl \
 #       -tclargs <top> <part> <xdc> <src_1.vhd> [<src_2.vhd> ...]
 # Sources are read as VHDL-2008 in the order given.
+# CHANGED: files under third_party/neorv32/ are read into library "neorv32"
+#          (nexys_a7_top says "library neorv32"); everything else goes to "work".
 # Outputs go to build/bit/: <top>.bit, timing and utilization reports.
-# Exits 1 if routed timing fails (WNS < 0), so `make bit` fails loudly.
+# Exits 1 if routed timing fails (WNS < 0 or WHS < 0), so `make bit` fails loudly.
 
 if {[llength $argv] < 4} {
     puts "usage: -tclargs <top> <part> <xdc> <src.vhd> ..."
@@ -15,12 +17,17 @@ set repo [file normalize [file join [file dirname [info script]] ..]]
 set out  [file join $repo build bit]
 file mkdir $out
 
+# (keep this prefix in step with NEORV32_DIR in the Makefile)
 foreach f [lrange $argv 3 end] {
-    read_vhdl -vhdl2008 [file join $repo $f]
+    if {[string match "third_party/neorv32/*" $f]} {
+        read_vhdl -vhdl2008 -library neorv32 [file join $repo $f]
+    } else {
+        read_vhdl -vhdl2008 [file join $repo $f]
+    }
 }
 read_xdc [file join $repo $xdc]
 
-# NEW (Integration 3): asset ROM image for asset_memory, absolute path. A relative
+# (Integration 3): asset ROM image for asset_memory, absolute path. A relative
 # path would be resolved from Vivado's run directory, not from rtl/.
 # Keep the repository path free of spaces.
 set init_file [file join $repo rtl data cube_init.txt]
@@ -46,8 +53,11 @@ report_utilization    -file [file join $out ${name}_util.rpt]
 report_drc            -file [file join $out ${name}_drc.rpt]
 
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
-if {$wns < 0} {
-    puts "TIMING FAILED: WNS = $wns"
+# NEW: hold slack as well, the CPU and the GPU now share one 100 MHz clock
+set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
+# CHANGED: fail on either
+if {$wns < 0 || $whs < 0} {
+    puts "TIMING FAILED: WNS = $wns, WHS = $whs"
     exit 1
 }
 
