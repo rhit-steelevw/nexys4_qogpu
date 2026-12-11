@@ -26,6 +26,8 @@ entity nexys_a7_top is
     -- absolute path of rtl/data/cube_init.txt (synthesis does not run in rtl/).
     SCENE     : string := "CUBE";
     E5_MODE   : string := "TEXTURE";   -- "FLAT" builds the fallback bitstream
+    -- stays "DOUBLE" until Scale2x passes on the board; make bit-scale2x builds it
+    UPSCALE   : string := "DOUBLE";
     INIT_FILE : string := "data/cube_init.txt"
   );
   port (
@@ -80,7 +82,7 @@ begin
   start_all <= start or start_cpu;
 
   u_gpu : entity work.gpu_top
-    generic map (SCENE => SCENE, E5_MODE => E5_MODE, INIT_FILE => INIT_FILE)
+    generic map (SCENE => SCENE, E5_MODE => E5_MODE, UPSCALE => UPSCALE, INIT_FILE => INIT_FILE)
     port map (
       clk => CLK100MHZ, rst_n => CPU_RESETN, start_i => start_all,
       vga_r => r3, vga_g => g3, vga_b => b2,

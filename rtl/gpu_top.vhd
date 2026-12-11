@@ -26,6 +26,7 @@ entity gpu_top is
     PIX_DIV : positive := 4;                 -- 100 MHz -> 25 MHz pixel enable
     SCENE     : string := "CUBE";           -- "CUBE" | "STUB" | "SWAP_TEST"
     E5_MODE   : string := "TEXTURE";        -- CUBE only: "TEXTURE" | "FLAT" (fallback)
+    UPSCALE   : string := "DOUBLE";         -- VGA scan-out: "DOUBLE" | "SCALE2X" (display only)
     INIT_FILE : string := "data/cube_init.txt"                  -- asset ROM image
   );
   port (
@@ -290,6 +291,7 @@ begin
                bank0_data when front_bank = '0' else bank1_data;
 
   u_vga : entity work.vga_scanout
+    generic map (UPSCALE => UPSCALE)
     port map (clk_i => clk, rst_n_i => rst_s, pix_en_i => pix_en,
               fb_raddr_o => scan_addr, fb_rdata_i => scan_data,
               vga_r_o => vga_r, vga_g_o => vga_g, vga_b_o => vga_b,

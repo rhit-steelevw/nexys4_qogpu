@@ -14,7 +14,7 @@ PART   = xc7a100tcsg324-1
 
 FB_SRCS   = rtl/qogpu_pkg.vhd rtl/framebuffer.vhd
 BRAM_SRCS = rtl/qogpu_pkg.vhd rtl/mem_if_pkg.vhd rtl/mem_ctrl_bram.vhd
-VGA_SRCS  = rtl/qogpu_pkg.vhd rtl/vga_timing.vhd rtl/vga_scanout.vhd
+VGA_SRCS  = rtl/qogpu_pkg.vhd rtl/vga_timing.vhd rtl/scale2x_pkg.vhd rtl/vga_scanout.vhd
 SETUP_SRCS = rtl/qogpu_pkg.vhd rtl/qogpu_fx_pkg.vhd rtl/raster_pkg.vhd rtl/tri_setup.vhd
 RASTER_SRCS = rtl/qogpu_pkg.vhd rtl/qogpu_fx_pkg.vhd rtl/raster_pkg.vhd rtl/raster_scan.vhd \
               rtl/depth_interp.vhd rtl/rasterizer.vhd
@@ -27,7 +27,7 @@ PIPE_SRCS  = rtl/qogpu_pkg.vhd rtl/qogpu_fx_pkg.vhd rtl/raster_pkg.vhd rtl/mem_i
 FRONT_SRCS = rtl/fx_mul.vhd rtl/asset_memory.vhd rtl/block_b.vhd rtl/block_c.vhd \
              rtl/triangle_transform.vhd
 TOP_SRCS   = $(PIPE_SRCS) $(FRONT_SRCS) rtl/framebuffer.vhd rtl/clear_engine.vhd rtl/mem_mux.vhd \
-             rtl/mem_ctrl_bram.vhd rtl/vga_timing.vhd rtl/vga_scanout.vhd rtl/block_a.vhd \
+             rtl/mem_ctrl_bram.vhd rtl/vga_timing.vhd rtl/scale2x_pkg.vhd rtl/vga_scanout.vhd rtl/block_a.vhd \
              rtl/gpu_top.vhd
 # NEORV32 SoC (RQ-40), pinned to the release the Ada crate checks.
 # Only the board build uses it: TOP_SRCS is shared with the sims and stays CPU-free.
@@ -55,10 +55,10 @@ SIM_TARGETS = sim-framebuffer sim-clear-engine sim-counter sim-bram sim-bram-w16
               sim-depth-test sim-writeback sim-draw-pipeline sim-draw-pipeline-blue-first sim-gpu-top \
               sim-command-controller sim-triangle-fetch sim-triangle-fetch-header sim-vertex-transform \
               sim-shade-pkg sim-triangle-transform sim-gpu-top-cube sim-gpu-top-cube-flat \
-              sim-texture-pkg sim-texture-unit
+              sim-texture-pkg sim-texture-unit sim-scale2x-pkg sim-vga-scanout-scale2x
 
 .PHONY: sim $(SIM_TARGETS) $(WAVE_TARGETS) synth-framebuffer synth-bram synth-fx-mul synth-tri-setup synth-rasterizer \
-        vectors tools build clean bit bit-flat program neorv32-check
+        vectors tools build clean bit bit-flat bit-scale2x bit-double program neorv32-check
 
 sim: $(SIM_TARGETS)
 
@@ -130,8 +130,19 @@ bit-flat: export E5_MODE = FLAT
 bit-flat: neorv32-check
 	$(BIT) nexys_a7_top $(PART) $(XDC) $(BOARD_SRCS)
 
+# explicit-upscale bitstreams: nexys_a7_top_scale2x.bit, nexys_a7_top_double.bit
+bit-scale2x: export UPSCALE = SCALE2X
+bit-scale2x: neorv32-check
+	$(BIT) nexys_a7_top $(PART) $(XDC) $(BOARD_SRCS)
+
+bit-double: export UPSCALE = DOUBLE
+bit-double: neorv32-check
+	$(BIT) nexys_a7_top $(PART) $(XDC) $(BOARD_SRCS)
+
+# make program BITFILE=build/bit/nexys_a7_top_scale2x.bit (or _flat, _double)
+BITFILE ?= build/bit/nexys_a7_top.bit
 program:
-	$(VBATCH) -source scripts/program.tcl -tclargs build/bit/nexys_a7_top.bit
+	$(VBATCH) -source scripts/program.tcl -tclargs $(BITFILE)
 
 sim-counter:
 	$(SIM) counter_tb rtl/counter.vhd tb/counter_tb.vhd
@@ -155,6 +166,12 @@ sim-vga-scanout:
 
 sim-vga-scanout-100:
 	$(SIM) vga_scanout_100_tb $(VGA_SRCS) tb/vga_scanout_tb.vhd tb/vga_scanout_100_tb.vhd
+
+sim-scale2x-pkg:
+	$(SIM) scale2x_pkg_tb rtl/qogpu_pkg.vhd rtl/scale2x_pkg.vhd tb/scale2x_pkg_tb.vhd
+
+sim-vga-scanout-scale2x:
+	$(SIM) vga_scanout_scale2x_tb $(VGA_SRCS) tb/vga_scanout_scale2x_tb.vhd
 
 # rounding per numeric contract rule 5 (vectors_round.txt)
 sim-fx-mul:

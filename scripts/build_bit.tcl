@@ -41,6 +41,10 @@ if {[info exists ::env(E5_MODE)]} {
     lappend generics -generic "E5_MODE=$::env(E5_MODE)"
     append name _[string tolower $::env(E5_MODE)]
 }
+if {[info exists ::env(UPSCALE)]} {
+    lappend generics -generic "UPSCALE=$::env(UPSCALE)"
+    append name _[string tolower $::env(UPSCALE)]
+}
 synth_design -top $top -part $part {*}$generics
 report_utilization -file [file join $out ${name}_util_synth.rpt]
 
