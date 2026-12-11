@@ -1,0 +1,11 @@
+project Rotation_Table_Check is
+   for Target use "x86_64-w64-mingw32";
+   for Source_Dirs use (".", "../../sw/ada/firmware/src");
+   for Object_Dir use "../../build/firmware/rotation_check/obj";
+   for Exec_Dir use "../../build/firmware/rotation_check";
+   for Main use ("rotation_table_check.adb");
+   for Create_Missing_Dirs use "True";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-O1");
+   end Compiler;
+end Rotation_Table_Check;

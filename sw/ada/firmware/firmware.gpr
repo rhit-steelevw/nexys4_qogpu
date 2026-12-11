@@ -1,0 +1,28 @@
+project Firmware is
+   Build_Dir := external ("FW_BUILD_DIR", Firmware'Project_Dir & "../../../build/firmware");
+   Main_Name := external ("FW_MAIN", "heartbeat");
+   for Target use "riscv64-elf";
+   for Runtime ("Ada") use "light-rv32im";
+   for Languages use ("Ada");
+   for Source_Dirs use ("src", "bsp", Build_Dir & "/generated");
+   for Object_Dir use Build_Dir & "/obj";
+   for Exec_Dir use Build_Dir;
+   for Main use (Main_Name & ".adb");
+   for Create_Missing_Dirs use "True";
+   package Builder is
+      for Executable ("heartbeat.adb") use "heartbeat.elf";
+      for Executable ("xbus_smoke.adb") use "xbus_smoke.elf";
+   end Builder;
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O1", "-g", "-gnat2022", "-gnata",
+         "-ffunction-sections", "-fdata-sections", "-msmall-data-limit=0");
+   end Compiler;
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-nostartfiles", "-Wl,--gc-sections",
+         "-T", Firmware'Project_Dir & "bsp/neorv32.ld",
+         Build_Dir & "/startup.o",
+         "-Wl,-Map=" & Build_Dir & "/heartbeat.map");
+   end Linker;
+end Firmware;

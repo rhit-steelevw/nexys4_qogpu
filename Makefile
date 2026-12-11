@@ -267,3 +267,28 @@ build: tools
 
 clean:
 	rm -rf build .Xil
+
+# CPU-facing GPU register adapter and real Block A integration
+.PHONY: sim-gpu-xbus-regs
+sim-gpu-xbus-regs:
+	$(SIM) gpu_xbus_regs_tb rtl/block_a.vhd rtl/gpu_xbus_regs.vhd tb/gpu_xbus_regs_tb.vhd
+
+.PHONY: sim-neorv32-gpu-xbus
+sim-neorv32-gpu-xbus:
+	$(VBATCH) -source scripts/firmware/sim_cpu_gpu.tcl -tclargs $(TOP_SRCS) rtl/gpu_xbus_regs.vhd rtl/gpu_xbus_top.vhd rtl/board/nexys_a7_cpu_gpu_top.vhd tb/neorv32_gpu_xbus_tb.vhd
+
+# Include register-level coverage in the ordinary GPU regression suite.
+sim: sim-gpu-xbus-regs
+
+.PHONY: firmware-xbus-smoke bit-cpu-gpu program-cpu-gpu
+firmware-xbus-smoke:
+	pwsh -NoProfile -File scripts/firmware/build.ps1 -Application xbus_smoke
+bit-cpu-gpu: firmware-xbus-smoke
+	$(VIVADO) -mode batch -nojournal -log build/cpu_gpu_vivado.log -notrace -source scripts/firmware/build_cpu_gpu.tcl -tclargs $(TOP_SRCS) rtl/gpu_xbus_regs.vhd rtl/gpu_xbus_top.vhd rtl/board/nexys_a7_cpu_gpu_top.vhd
+program-cpu-gpu:
+	$(VIVADO) -mode batch -nojournal -log build/cpu_gpu_program.log -notrace -source scripts/program.tcl -tclargs build/bit/cpu_gpu/nexys_a7_cpu_gpu_top.bit
+
+.PHONY: firmware-xbus-sim
+firmware-xbus-sim:
+	pwsh -NoProfile -File scripts/firmware/build.ps1 -Application xbus_smoke -Simulation
+sim-neorv32-gpu-xbus: firmware-xbus-sim

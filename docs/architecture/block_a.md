@@ -18,7 +18,7 @@ Block A stores six signed 16.16 coefficients in a pending register bank and an a
 
 Writes update the pending bank, including while rendering is in progress. When Block A accepts `start_i`, it copies the pending values into the active bank. Block C sees those values continuously and can use them throughout the frame. A write sampled on the same edge as an accepted start is excluded from that frame's snapshot. To use a complete set of new values, write all six before requesting the frame.
 
-The rotation write ports are a local interface for a future NEORV32 bus adapter. Without a CPU, a testbench or other prototype logic can issue `start_i`; if no rotation writes are made, the controller uses this default rotation.
+The rotation write ports are the local interface driven by the NEORV32 XBUS adapter in CPU mode. Without a CPU, a testbench or other prototype logic can issue `start_i`; if no rotation writes are made, the controller uses this default rotation.
 
 ## Signals
 
@@ -60,3 +60,12 @@ All directions are relative to Block A. Inputs are sampled on rising edges of `c
 This prototype interface replaces the per-face handshake in the [earlier MVP interface list](mvp_block_diagram.md). There is no `face_ready_i` on Block A.
 
 The [Block A testbench](../../tb/command_controller_tb.vhd) covers the clear wait, launch backpressure, rotation snapshots, completion, and reset after an error.
+
+## CPU control through XBUS
+
+The implemented [XBUS adapter](xbus_block_a.md) maps six pending coefficient
+writes, START, and STATUS into the CPU window at 0xF0000000. gpu_xbus_top connects
+that adapter to this controller through gpu_top's optional write ports and raw
+done pulse. Block A's pending/active banks and frame sequencing are unchanged.
+The CPU-mode wrapper has no automatic/button frame requests. See the adapter
+document for the register map, tests, commands, and completion semantics.

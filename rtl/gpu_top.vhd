@@ -39,7 +39,11 @@ entity gpu_top is
     frame_done_o       : out std_logic;      -- sticky: frame committed, cleared by accepted start
     error_o            : out std_logic;      -- Block A sticky error
     vblank_start_o     : out std_logic := '0';
-    swap_pending_o     : out std_logic := '0'
+    swap_pending_o     : out std_logic := '0';
+    rot_wr_en_i : in std_logic := '0';
+    rot_wr_sel_i : in unsigned(2 downto 0) := (others => '0');
+    rot_wr_data_i : in std_logic_vector(31 downto 0) := (others => '0');
+    done_pulse_o : out std_logic := '0' -- pulse when frame is presented
   );
 end entity gpu_top;
 
@@ -109,6 +113,7 @@ architecture rtl of gpu_top is
   signal front_bank, front_valid, swap_pending : std_logic := '0';
   signal vblank_start, start_accept : std_logic;
   signal frame_done_r : std_logic := '0';
+  signal frame_committed : std_logic := '0';
 begin
   process (clk)
   begin
@@ -136,7 +141,7 @@ begin
       clk_i => clk, rstn_i => rst_s,
       start_i => start_accept, busy_o => a_busy, done_o => a_done,
       err_i => b_err, error_o => a_err,                     -- '0' in the STUB scene
-      rot_wr_en_i => '0', rot_wr_sel_i => (others => '0'), rot_wr_data_i => (others => '0'),
+      rot_wr_en_i => rot_wr_en_i, rot_wr_sel_i => rot_wr_sel_i, rot_wr_data_i => rot_wr_data_i,
       cos_x_o => a_cos_x, sin_x_o => a_sin_x, cos_y_o => a_cos_y,   -- default prototype view
       sin_y_o => a_sin_y, cos_z_o => a_cos_z, sin_z_o => a_sin_z,
       clr_start_o => a_clr_start, clr_color_o => a_clr_color,
@@ -302,6 +307,7 @@ begin
   process (clk)
   begin
     if rising_edge(clk) then
+      frame_committed <= '0';
       if rst_s = '0' then
         front_bank   <= '0';
         front_valid  <= '0';
@@ -309,6 +315,7 @@ begin
         frame_done_r <= '0';
       elsif vblank_start = '1' and (swap_pending = '1' or a_done = '1') then
         front_bank   <= not front_bank;
+        frame_committed <= '1';
         front_valid  <= '1';
         swap_pending <= '0';
         frame_done_r <= '1';
@@ -320,6 +327,7 @@ begin
     end if;
   end process;
 
+  done_pulse_o <= frame_committed;
   busy_o       <= a_busy or a_done or swap_pending;
   frame_done_o <= frame_done_r;
   error_o          <= a_err;
