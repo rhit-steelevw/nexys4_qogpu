@@ -302,3 +302,19 @@ bit-cpu-gpu-grass: export ASSET_IMAGE = cube_tex147.txt
 bit-cpu-gpu-grass: export ASSET_ADDR_W = 15
 bit-cpu-gpu-grass: export UPSCALE = SCALE2X
 bit-cpu-gpu-grass: bit-cpu-gpu
+
+# 128x128 test configuration (147x147 is the board maximum; see scale2x_grass_board.md).
+.PHONY: bit-cpu-gpu-grass128
+bit-cpu-gpu-grass128: export ASSET_IMAGE = cube_tex128.txt
+bit-cpu-gpu-grass128: export ASSET_ADDR_W = 15
+bit-cpu-gpu-grass128: export UPSCALE = SCALE2X
+bit-cpu-gpu-grass128: bit-cpu-gpu
+
+# Standalone (non-CPU) board top: 128x128 grass textures + Scale2x.
+# Output: build/bit/nexys_a7_top_scale2x_w15.bit
+.PHONY: bit-grass128
+bit-grass128: export ASSET_IMAGE = cube_tex128.txt
+bit-grass128: export ASSET_ADDR_W = 15
+bit-grass128: export UPSCALE = SCALE2X
+bit-grass128: neorv32-check
+	$(BIT) nexys_a7_top $(PART) $(XDC) $(BOARD_SRCS)

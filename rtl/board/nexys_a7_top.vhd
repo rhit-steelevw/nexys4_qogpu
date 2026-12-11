@@ -26,8 +26,8 @@ entity nexys_a7_top is
     -- absolute path of rtl/data/cube_init.txt (synthesis does not run in rtl/).
     SCENE     : string := "CUBE";
     E5_MODE   : string := "TEXTURE";   -- "FLAT" builds the fallback bitstream
-    -- stays "DOUBLE" until Scale2x passes on the board; make bit-scale2x builds it
-    UPSCALE   : string := "DOUBLE";
+    -- Scale2x on by default; make bit-double builds the plain 2x version
+    UPSCALE   : string := "SCALE2X";
     ASSET_ADDR_W : positive range 10 to 17 := 10;   -- ROM depth 2**W words
     INIT_FILE : string := "data/cube_init.txt"
   );
