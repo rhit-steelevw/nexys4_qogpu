@@ -76,6 +76,7 @@ architecture rtl of triangle_fetch is
 
   type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE,
                   TEXHDR_ISSUE, TEXHDR_WAIT, TEXHDR_CAPTURE,     -- rule 21
+                  TEXHDR_STRIDE, TEXHDR_CHECK,                   -- rule 21, timing split
                   ID_ISSUE, ID_WAIT, ID_CAPTURE,
                   COORD_ISSUE, COORD_WAIT, COORD_CAPTURE,
                   PRESENT_TRIANGLE, FAULT);
@@ -100,6 +101,10 @@ architecture rtl of triangle_fetch is
   signal texture_base_r : unsigned(ASSET_ADDR_W - 1 downto 0);
   signal tex_size_r     : unsigned(8 downto 0) := to_unsigned(16, 9);
   signal tex_stride_r   : unsigned(ASSET_ADDR_W - 1 downto 0) := to_unsigned(64, ASSET_ADDR_W);
+  -- Texture header decode split across cycles for timing; committed to
+  -- tex_size_r / tex_stride_r only after the capacity check passes.
+  signal hdr_n_r : unsigned(8 downto 0);        -- N, 1..256
+  signal hdr_s_r : unsigned(14 downto 0);       -- S = ceil(N*N/4), <= 16,384
 begin
   mem_addr_o <= mem_addr_r;
   frame_start_ready_o <= '1' when state = IDLE else '0';
@@ -192,17 +197,29 @@ begin
               error_r <= '1';
               state <= FAULT;
             else
-              n_i := to_integer(unsigned(mem_data_i(7 downto 0)));
-              if n_i = 0 then n_i := 256; end if;
-              s_i := (n_i * n_i + 3) / 4;
-              if to_integer(texture_base_r) + 1 + 6 * s_i <= HEADER_ADDR then
-                tex_size_r   <= to_unsigned(n_i, tex_size_r'length);
-                tex_stride_r <= to_unsigned(s_i, tex_stride_r'length);
-                state <= ID_ISSUE;
+              if unsigned(mem_data_i(7 downto 0)) = 0 then
+                hdr_n_r <= to_unsigned(256, hdr_n_r'length);
               else
-                error_r <= '1';
-                state <= FAULT;
+                hdr_n_r <= resize(unsigned(mem_data_i(7 downto 0)), hdr_n_r'length);
               end if;
+              state <= TEXHDR_STRIDE;
+            end if;
+
+          when TEXHDR_STRIDE =>
+            n_i := to_integer(hdr_n_r);
+            s_i := (n_i * n_i + 3) / 4;
+            hdr_s_r <= to_unsigned(s_i, hdr_s_r'length);
+            state <= TEXHDR_CHECK;
+
+          when TEXHDR_CHECK =>
+            s_i := to_integer(hdr_s_r);
+            if to_integer(texture_base_r) + 1 + 6 * s_i <= HEADER_ADDR then
+              tex_size_r   <= hdr_n_r;
+              tex_stride_r <= to_unsigned(s_i, tex_stride_r'length);
+              state <= ID_ISSUE;
+            else
+              error_r <= '1';
+              state <= FAULT;
             end if;
 
           when ID_ISSUE =>
