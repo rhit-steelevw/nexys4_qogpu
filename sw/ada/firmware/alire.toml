@@ -1,0 +1,7 @@
+name = "qogpu_firmware"
+description = "Bare-metal NEORV32 Ada bring-up"
+version = "0.1.0-dev"
+licenses = "MIT"
+maintainers = ["Connor Bodie <bodiecs@rose-hulman.edu>"]
+maintainers-logins = ["rhit-bodiecs"]
+project-files = ["firmware.gpr"]

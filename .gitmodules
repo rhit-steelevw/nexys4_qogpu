@@ -1,3 +1,6 @@
 [submodule "third_party/neorv32"]
 	path = third_party/neorv32
 	url = https://github.com/stnolting/neorv32
+[submodule "third_party/neorv32_ada"]
+	path = third_party/neorv32_ada
+	url = https://github.com/stnolting/neorv32.git
