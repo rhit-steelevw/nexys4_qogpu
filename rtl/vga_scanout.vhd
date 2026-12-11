@@ -28,7 +28,8 @@ entity vga_scanout is
     vga_g_o    : out std_logic_vector(2 downto 0); --3 bits green
     vga_b_o    : out std_logic_vector(1 downto 0); --2 bits blue
     vga_hs_n_o : out std_logic;
-    vga_vs_n_o : out std_logic
+    vga_vs_n_o : out std_logic;
+    vblank_start_o : out std_logic := '0'
   );
 end entity;
 
@@ -55,6 +56,9 @@ begin
       hsync_n_o => hs_n,
       vsync_n_o => vs_n
     );
+
+  vblank_start_o <= '1' when rst_n_i = '1' and pix_en_i = '1' and x = 0 and y = 480
+                    else '0';
 
   -- screen pixel (x, y) reads framebuffer pixel (x/2, y/2)
   row_base <= resize(resize(y(9 downto 1), FB_ADDR_W) * FB_W, FB_ADDR_W);

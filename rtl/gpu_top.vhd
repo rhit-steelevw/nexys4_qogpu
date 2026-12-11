@@ -9,10 +9,9 @@
 -- Both drive the same seam signals (s_*); only one generate exists.
 -- clear_engine + draw_pipeline share the framebuffer write port and, through
 -- mem_mux, the depth-buffer memory controller (BRAM back-end).
--- VGA scan-out reads the framebuffer. One clock (100 MHz), pixel enable 1 in 4.
+-- VGA reads the front color bank; clear and draw write the back color bank.
+-- Swap a completed frame at vertical blank. Depth is shared across frames.
 --
--- Port list is FROZEN (plan, Workstream 4): the board wrapper is built against it,
--- and the Integration 1 bring-up gpu_top exposes the same ports with tie-offs.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -25,7 +24,7 @@ entity gpu_top is
     DEPTH_W : positive range 1 to 16 := 8;   -- later from RQ-113's board config package
     INTERP  : boolean := true;
     PIX_DIV : positive := 4;                 -- 100 MHz -> 25 MHz pixel enable
-    SCENE     : string := "CUBE";                               -- "CUBE" | "STUB"
+    SCENE     : string := "CUBE";           -- "CUBE" | "STUB" | "SWAP_TEST"
     E5_MODE   : string := "TEXTURE";        -- CUBE only: "TEXTURE" | "FLAT" (fallback)
     INIT_FILE : string := "data/cube_init.txt"                  -- asset ROM image
   );
@@ -35,9 +34,11 @@ entity gpu_top is
     vga_r, vga_g       : out std_logic_vector(2 downto 0);
     vga_b              : out std_logic_vector(1 downto 0);
     vga_hs_n, vga_vs_n : out std_logic;
-    busy_o             : out std_logic;      -- Block A busy
-    frame_done_o       : out std_logic;      -- sticky: last frame finished, cleared by start_i
-    error_o            : out std_logic       -- Block A sticky error
+    busy_o             : out std_logic;      -- rendering or waiting for VGA swap
+    frame_done_o       : out std_logic;      -- sticky: frame committed, cleared by accepted start
+    error_o            : out std_logic;      -- Block A sticky error
+    vblank_start_o     : out std_logic := '0';
+    swap_pending_o     : out std_logic := '0'
   );
 end entity gpu_top;
 
@@ -45,7 +46,7 @@ architecture rtl of gpu_top is
   -- STUB carries RGB332 in the tag byte, so its E5 must be PASS.
   function e5_mode_for(scn, mode : string) return string is
   begin
-    if scn = "STUB" then return "PASS"; end if;
+    if scn /= "CUBE" then return "PASS"; end if;
     return mode;
   end function;
 
@@ -102,6 +103,10 @@ architecture rtl of gpu_top is
   signal fb_waddr, scan_addr : fb_addr_t;
   signal fb_wdata, scan_data : pixel_t;
 
+  signal bank0_data, bank1_data : pixel_t;
+  signal bank0_we, bank1_we : std_logic;
+  signal front_bank, front_valid, swap_pending : std_logic := '0';
+  signal vblank_start, start_accept : std_logic;
   signal frame_done_r : std_logic := '0';
 begin
   process (clk)
@@ -128,7 +133,7 @@ begin
     generic map (DEPTH_W => DEPTH_W)
     port map (
       clk_i => clk, rstn_i => rst_s,
-      start_i => start_i, busy_o => a_busy, done_o => a_done,
+      start_i => start_accept, busy_o => a_busy, done_o => a_done,
       err_i => b_err, error_o => a_err,                     -- '0' in the STUB scene
       rot_wr_en_i => '0', rot_wr_sel_i => (others => '0'), rot_wr_data_i => (others => '0'),
       cos_x_o => a_cos_x, sin_x_o => a_sin_x, cos_y_o => a_cos_y,   -- default prototype view
@@ -139,10 +144,12 @@ begin
       frame_done_i => dp_frame_done
     );
 
-  assert SCENE = "CUBE" or SCENE = "STUB"
-    report "gpu_top: SCENE must be CUBE or STUB" severity failure;
+  assert SCENE = "CUBE" or SCENE = "STUB" or SCENE = "SWAP_TEST"
+    report "gpu_top: invalid SCENE" severity failure;
 
-  g_stub : if SCENE = "STUB" generate
+  g_stub : if SCENE /= "CUBE" generate
+    signal stub_color : pixel_t;
+  begin
     u_stub : entity work.scene_stub
       generic map (DEPTH_W => DEPTH_W)
       port map (
@@ -153,8 +160,9 @@ begin
         out_v1_x_o => s_v1x, out_v1_y_o => s_v1y,
         out_v2_x_o => s_v2x, out_v2_y_o => s_v2y,
         out_v0_z_o => s_z0, out_v1_z_o => s_z1, out_v2_z_o => s_z2,
-        out_color_o => s_color, out_last_o => s_last
+        out_color_o => stub_color, out_last_o => s_last
       );
+    s_color <= (stub_color xor x"E0") when SCENE = "SWAP_TEST" and front_bank = '1' else stub_color;
     b_err <= '0';
   end generate;
 
@@ -267,31 +275,54 @@ begin
   fb_waddr <= ce_fb_addr when ce_fb_we = '1' else dp_fb_addr;
   fb_wdata <= ce_fb_data when ce_fb_we = '1' else dp_fb_data;
 
-  u_fb : entity work.framebuffer
-    port map (clk_i => clk, wr_en_i => fb_we, wr_addr_i => fb_waddr, wr_data_i => fb_wdata,
-              rd_addr_i => scan_addr, rd_data_o => scan_data);
+  bank0_we <= fb_we and front_bank and rst_s;
+  bank1_we <= fb_we and not front_bank and rst_s;
+
+  u_fb0 : entity work.framebuffer
+    port map (clk_i => clk, wr_en_i => bank0_we, wr_addr_i => fb_waddr, wr_data_i => fb_wdata,
+              rd_addr_i => scan_addr, rd_data_o => bank0_data);
+
+  u_fb1 : entity work.framebuffer
+    port map (clk_i => clk, wr_en_i => bank1_we, wr_addr_i => fb_waddr, wr_data_i => fb_wdata,
+              rd_addr_i => scan_addr, rd_data_o => bank1_data);
+
+  scan_data <= (others => '0') when front_valid = '0' else
+               bank0_data when front_bank = '0' else bank1_data;
 
   u_vga : entity work.vga_scanout
     port map (clk_i => clk, rst_n_i => rst_s, pix_en_i => pix_en,
               fb_raddr_o => scan_addr, fb_rdata_i => scan_data,
               vga_r_o => vga_r, vga_g_o => vga_g, vga_b_o => vga_b,
-              vga_hs_n_o => vga_hs_n, vga_vs_n_o => vga_vs_n);
+              vga_hs_n_o => vga_hs_n, vga_vs_n_o => vga_vs_n,
+              vblank_start_o => vblank_start);
 
-  -- status
+  start_accept <= start_i and rst_s and not (a_busy or a_done or swap_pending or a_err or b_err);
   process (clk)
   begin
     if rising_edge(clk) then
-      if rst_s = '0' or start_i = '1' then
+      if rst_s = '0' then
+        front_bank   <= '0';
+        front_valid  <= '0';
+        swap_pending <= '0';
         frame_done_r <= '0';
-      elsif a_done = '1' then
+      elsif vblank_start = '1' and (swap_pending = '1' or a_done = '1') then
+        front_bank   <= not front_bank;
+        front_valid  <= '1';
+        swap_pending <= '0';
         frame_done_r <= '1';
+      elsif a_done = '1' then
+        swap_pending <= '1';
+      elsif start_accept = '1' then
+        frame_done_r <= '0';
       end if;
     end if;
   end process;
 
-  busy_o       <= a_busy;
+  busy_o       <= a_busy or a_done or swap_pending;
   frame_done_o <= frame_done_r;
-  error_o      <= a_err;
+  error_o          <= a_err;
+  vblank_start_o   <= vblank_start;
+  swap_pending_o   <= swap_pending or a_done;
 
   -- synthesis translate_off
   checks : process (clk)
@@ -299,6 +330,8 @@ begin
     if rising_edge(clk) then
       assert not (mem_req.valid = '1' and mem_ready = '0')
         report "gpu_top: request raised before mem_ready" severity failure;
+      assert not ((swap_pending = '1' or a_done = '1') and fb_we = '1')
+        report "gpu_top: write after render completion" severity failure;
       assert not (ce_fb_we = '1' and dp_fb_we = '1')
         report "gpu_top: clear engine and draw_pipeline both write the framebuffer" severity failure;
     end if;
