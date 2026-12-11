@@ -41,6 +41,8 @@ architecture sim of triangle_fetch_tb is
   signal u, v : uv_t;
   signal tex_id : unsigned(2 downto 0);
   signal texture_base : unsigned(9 downto 0);
+  signal tex_size : unsigned(8 downto 0);
+  signal tex_stride, tex_data_base : unsigned(9 downto 0);
 
   signal clk : std_logic := '0';
   signal rstn, start_valid, ready : std_logic := '0';
@@ -85,7 +87,8 @@ begin
       vertex_a_u_o => u(0), vertex_a_v_o => v(0),
       vertex_b_u_o => u(1), vertex_b_v_o => v(1),
       vertex_c_u_o => u(2), vertex_c_v_o => v(2),
-      tex_id_o => tex_id, texture_base_o => texture_base
+      tex_id_o => tex_id, texture_base_o => texture_base,
+      tex_size_o => tex_size, tex_stride_o => tex_stride, tex_data_base_o => tex_data_base
     );
 
   scoreboard : process
@@ -122,6 +125,8 @@ begin
           assert u(slot) = U_EXP(FACES(face)(slot)) and v(slot) = V_EXP(FACES(face)(slot))
             report "Wrong U/V, face " & integer'image(face+1) severity failure;
         end loop;
+        assert tex_size = 16 and tex_stride = 64 and tex_data_base = 181
+          report "Wrong texture size, stride or data base" severity failure;
         assert tex_id = T_EXP(FACES(face)(0)) and texture_base = 180
           report "Wrong texture ID or base, face " & integer'image(face+1) severity failure;
         assert (last = '1') = (face = 11)

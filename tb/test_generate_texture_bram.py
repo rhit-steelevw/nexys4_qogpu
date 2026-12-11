@@ -64,7 +64,7 @@ class TextureBramTests(unittest.TestCase):
             image.save(path)
         words, base = textures.load_bram(self.base)
         result, rows = textures.apply_textures(words, base, [(1,path)])
-        self.assertEqual(result[base], 0xFF031CE0)
+        self.assertEqual(result[base + 1], 0xFF031CE0)
         self.assertEqual([r[-1] for r in rows[:4]], [0,1,2,3])
         self.assertEqual(textures.rgb332(31,31,63), 0)
         self.assertEqual(textures.rgb332(32,32,64), 0x25)
@@ -76,31 +76,31 @@ class TextureBramTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result, base = textures.load_bram(self.base)
         for i, word in enumerate(result):
-            self.assertEqual(word, 0xE0E0E0E0 if base+128 <= i < base+192
+            self.assertEqual(word, 0xE0E0E0E0 if base+129 <= i < base+193
                              else self.original[i])
         with listing.open(newline="") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows),256)
-        self.assertEqual((rows[0]["texture_id"],rows[0]["word_address"]),("3",str(base+128)))
+        self.assertEqual((rows[0]["texture_id"],rows[0]["word_address"]),("3",str(base+129)))
         self.assertEqual((rows[-1]["u"],rows[-1]["v"]),("15","15"))
         # A second run updates ID 1 but preserves previously imported ID 3.
         blue = self.image("blue.png",(0,0,255))
         completed = self.cli("--input",self.base,f"1={blue}")
         self.assertEqual(completed.returncode,0,completed.stderr)
         result,_ = textures.load_bram(self.base)
-        self.assertEqual(result[base],0x03030303)
-        self.assertEqual(result[base+128],0xE0E0E0E0)
+        self.assertEqual(result[base+1],0x03030303)
+        self.assertEqual(result[base+129],0xE0E0E0E0)
 
     def test_six_ids_and_non_cube_face_counts(self):
-        for count in (2,13,165):
+        for count in (2,13,164):
             words = cube.build_image(cube.VERTICES,(cube.FACES*14)[:count])
             textures.write_bram(self.base,words)
             words,base = textures.load_bram(self.base)
             sources = [(i,self.image(f"t{i}.png",(255,255,255))) for i in range(1,7)]
             result,rows = textures.apply_textures(words,base,sources)
             self.assertEqual(result[:base],words[:base])
-            self.assertEqual(result[base:base+384],[0xFFFFFFFF]*384)
-            self.assertEqual(result[base+384:],words[base+384:])
+            self.assertEqual(result[base+1:base+385],[0xFFFFFFFF]*384)
+            self.assertEqual(result[base+385:],words[base+385:])
             self.assertEqual(len(rows),6*256)
             self.assertEqual(result[1023],count)
 
@@ -149,9 +149,10 @@ class TextureBramTests(unittest.TestCase):
                         r,g,b = image.getpixel((u,v))
                         expected = ((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)
                         p = 16*v+u
-                        packed = words[base+64*(texture_id-1)+p//4]
+                        packed = words[base+1+64*(texture_id-1)+p//4]
                         self.assertEqual((packed >> (8*(p%4))) & 255, expected)
-        self.assertEqual(words[base+192:1023], [0]*(1023-base-192))
+        self.assertEqual(words[base+1+192:base+1+384], [0]*192)
+        self.assertEqual(words[base], 16)
 
     def test_malformed_bram_and_header_rejected(self):
         self.base.write_text("0"*32+"\n",encoding="ascii")
@@ -159,6 +160,40 @@ class TextureBramTests(unittest.TestCase):
         words=self.original.copy();words[1023]=0
         textures.write_bram(self.base,words)
         with self.assertRaises(ValueError): textures.load_bram(self.base)
+
+    def test_header_encoding_covers_1_to_256(self):
+        self.assertEqual([cube.texture_header(n) for n in (1, 16, 255, 256)], [1, 16, 255, 0])
+        for n in range(1, 257):
+            self.assertEqual(cube.decode_texture_header(cube.texture_header(n)), n)
+        with self.assertRaises(ValueError): cube.decode_texture_header(0x100)
+        with self.assertRaises(ValueError): cube.texture_header(257)
+
+    def test_256_by_256_image(self):
+        words = cube.build_image(addr_width=17, tex_n=256)
+        self.assertEqual(len(words), 131072)
+        base = cube.FACE_BASE + 3 * len(cube.FACES)
+        self.assertEqual(words[base], 0)
+        textures.write_bram(self.base, words)
+        words, base = textures.load_bram(self.base)
+        sources = [(i, self.image(f"s{i}.png", (255, 255, 255), size=(256, 256))) for i in (1, 6)]
+        result, rows = textures.apply_textures(words, base, sources)
+        stride = 16384
+        self.assertEqual(len(rows), 2 * 65536)
+        self.assertEqual(result[base + 1 + 5 * stride + stride - 1], 0xFFFFFFFF)
+        self.assertEqual(result[base + 1 + stride], 0)
+        self.assertEqual(rows[-1][-2:], (base + 1 + 5 * stride + 16383, 3))
+
+    def test_size_change_and_capacity(self):
+        path = self.image("w.png", (255, 255, 255))
+        completed = self.cli("--input", self.base, "--size", 64, f"1={path}")
+        self.assertNotEqual(completed.returncode, 0)
+        big = self.directory / "big.txt"
+        textures.write_bram(big, cube.build_image(addr_width=13))
+        completed = self.cli("--input", big, "--size", 64, f"1={path}")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        words, base = textures.load_bram(big)
+        self.assertEqual(words[base], 64)
+        self.assertEqual(words[base + 1 + 1023], 0xFFFFFFFF)
 
 
 if __name__ == "__main__":

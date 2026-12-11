@@ -182,3 +182,8 @@ Console: UART0 on the USB-UART bridge, 19200 8N1, the same settings as the bootl
 | Bootloader ROM | verify | 0–2 |
 | Framebuffer and depth buffer | from `nexys_a7_top_util.rpt` | TBD |
 | **Available on xc7a100t** | | **135** |
+
+## Variable texture size (rule 21)
+
+This section supersedes the fixed 16 x 16 layout above. The word at `TEXTURE_BASE = 144 + 3*N_faces` is a texture header: bits 7:0 hold the texture size N (1..255; 0 means 256) and bits 31:8 must be 0. The six N x N textures follow it from `TEXTURE_BASE + 1`, each ceil(N*N/4) words, row-major, four texels per word, lane 0 in bits 7:0. The ROM has `2**ASSET_ADDR_W` words (10 to 17) and the face-count header is its last word. Block B faults if `TEXTURE_BASE + 1 + 6 * ceil(N*N/4)` exceeds that last address, if the header's upper bits are set, or if the face count is out of range. Rules and widths: [scale2x_texsize_plan.md](../../memos/scale2x_texsize_plan.md).
+

@@ -10,6 +10,11 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity triangle_fetch is
+  generic (
+    -- Texture-size plan: asset ROM depth is 2**ASSET_ADDR_W words; the model
+    -- header moves with it to the last word. 10 = today's 1024-word ROM.
+    ASSET_ADDR_W : positive := 10
+  );
   port (
     clk_i  : in std_logic;
     rstn_i : in std_logic; -- Synchronous active-low shared pipeline reset.
@@ -17,7 +22,7 @@ entity triangle_fetch is
     frame_start_valid_i : in std_logic;
     frame_start_ready_o : out std_logic;
 
-    mem_addr_o : out unsigned(9 downto 0);
+    mem_addr_o : out unsigned(ASSET_ADDR_W - 1 downto 0);
     mem_data_i : in std_logic_vector(31 downto 0);
 
     triangle_valid_o : out std_logic;
@@ -48,20 +53,30 @@ entity triangle_fetch is
     -- TEXTURE_BASE = 144 + 3*N for this frame's header count N. Latched at
     -- HEADER_CAPTURE; stable for the whole frame because A only starts the next
     -- frame after frame_done (all of this frame's fragments have left E5).
-    texture_base_o : out unsigned(9 downto 0)
+    texture_base_o : out unsigned(ASSET_ADDR_W - 1 downto 0);   -- = TEXTURE_BASE (the header word)
+    -- Texture-size plan (rule 21): read from the texture header word at
+    -- TEXTURE_BASE once per frame, validated, stable for the frame.
+    tex_size_o      : out unsigned(8 downto 0);                  -- N, 1..256 (N x N texels)
+    tex_stride_o    : out unsigned(ASSET_ADDR_W - 1 downto 0);   -- S = ceil(N*N / 4) words per texture
+    tex_data_base_o : out unsigned(ASSET_ADDR_W - 1 downto 0)    -- TEXTURE_BASE + 1
   );
 end entity triangle_fetch;
 
 architecture rtl of triangle_fetch is
   constant VERTEX_COUNT     : positive := 24;
   constant FACE_BASE        : natural := 144;
-  constant HEADER_ADDR      : natural := 1023;
-  constant TEXTURE_WORDS    : natural := 6 * 64;
-  constant MAX_FACES        : positive := (HEADER_ADDR-FACE_BASE-TEXTURE_WORDS)/3;
+  constant HEADER_ADDR      : natural := 2 ** ASSET_ADDR_W - 1;
+  -- Loose bound for the face-count check: smallest texture region (N = 1:
+  -- header word + 6 one-word textures). The exact capacity check needs N, so
+  -- it happens after the texture header is read (TEXHDR_CAPTURE).
+  constant MIN_TEXTURE_WORDS : natural := 1 + 6 * 1;
+  constant MAX_FACES        : positive := (HEADER_ADDR-FACE_BASE-MIN_TEXTURE_WORDS)/3;
   constant WORDS_PER_FACE   : positive := 3;
   constant WORDS_PER_VERTEX : positive := 6;
 
-  type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE, ID_ISSUE, ID_WAIT, ID_CAPTURE,
+  type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE,
+                  TEXHDR_ISSUE, TEXHDR_WAIT, TEXHDR_CAPTURE,     -- rule 21
+                  ID_ISSUE, ID_WAIT, ID_CAPTURE,
                   COORD_ISSUE, COORD_WAIT, COORD_CAPTURE,
                   PRESENT_TRIANGLE, FAULT);
   signal state : state_t;
@@ -69,8 +84,8 @@ architecture rtl of triangle_fetch is
   signal model_face_count : natural range 1 to MAX_FACES;
   signal vertex_slot : natural range 0 to 2;
   signal axis        : natural range 0 to 5;   -- X, Y, Z, Xt, Yt, TextureID
-  signal mem_addr_r   : unsigned(9 downto 0);
-  signal vertex_base_r : unsigned(9 downto 0);
+  signal mem_addr_r   : unsigned(ASSET_ADDR_W - 1 downto 0);
+  signal vertex_base_r : unsigned(ASSET_ADDR_W - 1 downto 0);
   signal error_r      : std_logic;
 
   -- These arrays are the A/B/C ID registers and nine XYZ registers.
@@ -82,7 +97,9 @@ architecture rtl of triangle_fetch is
   type uv_t is array (0 to 2) of unsigned(3 downto 0);
   signal u_r, v_r       : uv_t;
   signal tex_id_r       : unsigned(2 downto 0);
-  signal texture_base_r : unsigned(9 downto 0);
+  signal texture_base_r : unsigned(ASSET_ADDR_W - 1 downto 0);
+  signal tex_size_r     : unsigned(8 downto 0) := to_unsigned(16, 9);
+  signal tex_stride_r   : unsigned(ASSET_ADDR_W - 1 downto 0) := to_unsigned(64, ASSET_ADDR_W);
 begin
   mem_addr_o <= mem_addr_r;
   frame_start_ready_o <= '1' when state = IDLE else '0';
@@ -109,10 +126,14 @@ begin
   vertex_c_u_o <= u_r(2);  vertex_c_v_o <= v_r(2);
   tex_id_o       <= tex_id_r;
   texture_base_o <= texture_base_r;
+  tex_size_o      <= tex_size_r;
+  tex_stride_o    <= tex_stride_r;
+  tex_data_base_o <= texture_base_r + 1;
 
   process (clk_i)
     variable vid : unsigned(31 downto 0);
     variable count : natural;
+    variable n_i, s_i : natural;
   begin
     if rising_edge(clk_i) then
       if rstn_i = '0' then
@@ -150,12 +171,38 @@ begin
               count := to_integer(unsigned(mem_data_i));
               model_face_count <= count;
               face_id <= 1;
-              texture_base_r <= to_unsigned(FACE_BASE + WORDS_PER_FACE * count, 10);
-              state <= ID_ISSUE;
+              texture_base_r <= to_unsigned(FACE_BASE + WORDS_PER_FACE * count, ASSET_ADDR_W);
+              state <= TEXHDR_ISSUE;
             else
               -- Empty models are rejected: A has no empty-frame completion port.
               error_r <= '1';
               state <= FAULT;
+            end if;
+
+          when TEXHDR_ISSUE =>
+            mem_addr_r <= texture_base_r;
+            state <= TEXHDR_WAIT;
+
+          when TEXHDR_WAIT =>
+            state <= TEXHDR_CAPTURE;
+
+          when TEXHDR_CAPTURE =>
+            -- rule 21: bits 31..8 must be 0; bits 7..0 = N, with 0 meaning 256
+            if unsigned(mem_data_i(31 downto 8)) /= 0 then
+              error_r <= '1';
+              state <= FAULT;
+            else
+              n_i := to_integer(unsigned(mem_data_i(7 downto 0)));
+              if n_i = 0 then n_i := 256; end if;
+              s_i := (n_i * n_i + 3) / 4;
+              if to_integer(texture_base_r) + 1 + 6 * s_i <= HEADER_ADDR then
+                tex_size_r   <= to_unsigned(n_i, tex_size_r'length);
+                tex_stride_r <= to_unsigned(s_i, tex_stride_r'length);
+                state <= ID_ISSUE;
+              else
+                error_r <= '1';
+                state <= FAULT;
+              end if;
             end if;
 
           when ID_ISSUE =>

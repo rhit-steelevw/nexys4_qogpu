@@ -30,7 +30,11 @@ read_xdc [file join $repo $xdc]
 # (Integration 3): asset ROM image for asset_memory, absolute path. A relative
 # path would be resolved from Vivado's run directory, not from rtl/.
 # Keep the repository path free of spaces.
-set init_file [file join $repo rtl data cube_init.txt]
+# ASSET_IMAGE=<file in rtl/data> picks another image (for example a 64x64 one);
+# ASSET_ADDR_W must then match its line count (2**W).
+set image cube_init.txt
+if {[info exists ::env(ASSET_IMAGE)]} { set image $::env(ASSET_IMAGE) }
+set init_file [file join $repo rtl data $image]
 if {![file exists $init_file]} {
     puts "build_bit: missing $init_file"
     exit 2
@@ -44,6 +48,19 @@ if {[info exists ::env(E5_MODE)]} {
 if {[info exists ::env(UPSCALE)]} {
     lappend generics -generic "UPSCALE=$::env(UPSCALE)"
     append name _[string tolower $::env(UPSCALE)]
+}
+set asset_w 10
+if {[info exists ::env(ASSET_ADDR_W)]} {
+    set asset_w $::env(ASSET_ADDR_W)
+    lappend generics -generic "ASSET_ADDR_W=$asset_w"
+    append name _w$asset_w
+}
+set fh [open $init_file r]
+set lines [llength [split [string trimright [read $fh] "\r\n"] "\n"]]
+close $fh
+if {$lines != 2 ** $asset_w} {
+    puts "build_bit: $image has $lines lines, ASSET_ADDR_W=$asset_w needs [expr {2 ** $asset_w}]"
+    exit 2
 }
 synth_design -top $top -part $part {*}$generics
 report_utilization -file [file join $out ${name}_util_synth.rpt]

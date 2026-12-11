@@ -1,4 +1,6 @@
--- Initializes 1024 BRAM words, including face-count header at word 1023.
+-- Initializes 2**ADDR_W BRAM words, including the face-count header in the
+-- last word (texture-size plan: ADDR_W = 10 is today's 1024-word image). The
+-- init file must have exactly 2**ADDR_W lines (the generators' --addr-width).
 -- Two independent synchronous read ports (E5 plan): port A = Block B geometry
 -- fetch, port B = E5 texel fetch. Same 1-cycle latency on both. One RAMB36 in
 -- read-only dual-port mode, so no arbitration and no second init file.
@@ -11,20 +13,21 @@ use std.textio.all;
 
 entity asset_memory is
    generic (
-      INIT_FILE : string := "data/cube_init.txt"
+      INIT_FILE : string := "data/cube_init.txt";
+      ADDR_W    : positive := 10
    );
    port (
       clk  : in  std_logic;
-      addr : in  unsigned(9 downto 0);           -- Word address: 0..1023
+      addr : in  unsigned(ADDR_W - 1 downto 0);  -- Word address: 0 .. 2**ADDR_W - 1
       data : out std_logic_vector(31 downto 0);
       -- port B (E5 texel reads). Defaulted so existing instances still elaborate.
-      addr_b : in  unsigned(9 downto 0) := (others => '0');
+      addr_b : in  unsigned(ADDR_W - 1 downto 0) := (others => '0');
       data_b : out std_logic_vector(31 downto 0)
    );
 end entity asset_memory;
 
 architecture rtl of asset_memory is
-   type rom_t is array (0 to 1023) of bit_vector(31 downto 0);
+   type rom_t is array (0 to 2 ** ADDR_W - 1) of bit_vector(31 downto 0);
 
    impure function load_rom(filename : string) return rom_t is
       file input_file : text open read_mode is filename;

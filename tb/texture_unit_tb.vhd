@@ -1,5 +1,9 @@
 -- texture_unit_tb: E5 handshake and colour selection against the real asset ROM
--- (rtl/data/cube_init.txt with the Minecraft grass fixture, N = 12, base 180).
+-- (rtl/data/cube_init.txt with the Minecraft grass fixture, 12 faces).
+-- Texture-size plan: texture header at word 180 (N = 16), data from word 181,
+-- stride 64. texture_unit_size_check below repeats the TEXTURE case for N = 1,
+-- 3, 64, 255 and 256 against a synthetic ROM model (a byte that depends on its
+-- own address, so a wrong word or lane shows up).
 --
 -- Cases:
 --   1. PASS: tag goes straight through, SHADE off.
@@ -45,7 +49,7 @@ begin
 
   u_rom : entity work.asset_memory
     port map (clk => clk, addr => (others => '0'), data => rom_a_data,
-              addr_b => tex_addr, data_b => tex_data);
+              addr_b => resize(tex_addr, 10), data_b => tex_data);
 
   dut : entity work.texture_unit
     generic map (DEPTH_W => 8, MODE => MODE, SHADE => SHADE)
@@ -54,7 +58,8 @@ begin
       in_valid_i => in_valid, in_ready_o => in_ready,
       in_x_i => in_x, in_y_i => in_y, in_z_i => in_z, in_u_i => in_u, in_v_i => in_v,
       in_kill_i => in_kill, in_eot_i => in_eot, in_eof_i => in_eof, in_tag_i => in_tag,
-      tex_addr_o => tex_addr, tex_data_i => tex_data, texture_base_i => to_unsigned(180, 10),
+      tex_addr_o => tex_addr, tex_data_i => tex_data, tex_size_i => to_unsigned(16, 9), tex_stride_i => to_unsigned(64, ROM_ADDR_MAX_W),
+      tex_data_base_i => to_unsigned(181, ROM_ADDR_MAX_W),
       out_valid_o => out_valid, out_ready_i => out_ready,
       out_x_o => out_x, out_y_o => out_y, out_z_o => out_z,
       out_kill_o => out_kill, out_eot_o => out_eot, out_eof_o => out_eof,
@@ -188,6 +193,108 @@ end architecture;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use work.qogpu_pkg.all;
+use work.raster_pkg.all;
+use work.texture_pkg.all;
+
+entity texture_unit_size_check is
+  generic (N : positive range 1 to 256);
+  port (done_o : out boolean := false; errors_o : out natural := 0);
+end entity;
+
+architecture sim of texture_unit_size_check is
+  constant S    : natural := (N * N + 3) / 4;
+  constant BASE : natural := 181;
+  signal clk : std_logic := '0';
+  signal rst_n : std_logic := '0';
+  signal in_valid, in_ready, out_valid, out_ready : std_logic := '0';
+  signal in_u, in_v : uv44_t := (others => '0');
+  signal in_tag : pixel_t := x"01";
+  signal tex_addr : rom_addr_t;
+  signal tex_data : std_logic_vector(31 downto 0) := (others => '0');
+  signal out_color : pixel_t;
+  signal running : boolean := true;
+
+  function model_byte(g : natural) return pixel_t is
+  begin
+    return std_logic_vector(to_unsigned((g * 7 + g / 256) mod 256, 8));
+  end function;
+begin
+  clk <= not clk after 5 ns when running;
+
+  process (clk)
+    variable a : natural;
+  begin
+    if rising_edge(clk) then
+      a := to_integer(tex_addr);
+      tex_data <= model_byte(4 * a + 3) & model_byte(4 * a + 2)
+                & model_byte(4 * a + 1) & model_byte(4 * a);
+    end if;
+  end process;
+
+  dut : entity work.texture_unit
+    generic map (DEPTH_W => 8, MODE => "TEXTURE", SHADE => false)
+    port map (
+      clk_i => clk, rst_n_i => rst_n,
+      in_valid_i => in_valid, in_ready_o => in_ready,
+      in_x_i => (others => '0'), in_y_i => (others => '0'), in_z_i => (others => '0'),
+      in_u_i => in_u, in_v_i => in_v,
+      in_kill_i => '0', in_eot_i => '0', in_eof_i => '0', in_tag_i => in_tag,
+      tex_addr_o => tex_addr, tex_data_i => tex_data,
+      tex_size_i => to_unsigned(N, 9), tex_stride_i => to_unsigned(S, ROM_ADDR_MAX_W),
+      tex_data_base_i => to_unsigned(BASE, ROM_ADDR_MAX_W),
+      out_valid_o => out_valid, out_ready_i => out_ready,
+      out_color_o => out_color
+    );
+
+  stim : process
+    type list_t is array (natural range <>) of natural;
+    constant COORDS : list_t := (0, 1, 17, 100, 120, 224, 239, 240, 255);
+    variable errors : natural := 0;
+    variable tu, tv, p, g : natural;
+  begin
+    rst_n <= '0';
+    for i in 1 to 5 loop wait until rising_edge(clk); end loop;
+    rst_n <= '1';
+    wait until rising_edge(clk);
+    for t in 1 to 6 loop
+      for iu in COORDS'range loop
+        for iv in COORDS'range loop
+          in_tag <= std_logic_vector(to_unsigned(t, 8));
+          in_u <= to_unsigned(COORDS(iu), UV44_W);
+          in_v <= to_unsigned(COORDS(iv), UV44_W);
+          in_valid <= '1';
+          wait until rising_edge(clk) and in_ready = '1';
+          in_valid <= '0';
+          out_ready <= '1';
+          wait until rising_edge(clk) and out_valid = '1';
+          out_ready <= '0';
+          tu := (COORDS(iu) * N) / 240;  if tu > N - 1 then tu := N - 1; end if;
+          tv := (COORDS(iv) * N) / 240;  if tv > N - 1 then tv := N - 1; end if;
+          p := N * tv + tu;
+          g := 4 * (BASE + S * (t - 1) + p / 4) + p mod 4;
+          if out_color /= model_byte(g) then
+            if errors < 10 then
+              report "N=" & integer'image(N) & " t=" & integer'image(t) &
+                     " u=" & integer'image(COORDS(iu)) & " v=" & integer'image(COORDS(iv)) &
+                     ": got " & to_hstring(out_color) & ", expected " & to_hstring(model_byte(g))
+                severity error;
+            end if;
+            errors := errors + 1;
+          end if;
+        end loop;
+      end loop;
+    end loop;
+    running  <= false;
+    errors_o <= errors;
+    done_o   <= true;
+    wait;
+  end process;
+end architecture;
+
+library ieee;
+use ieee.std_logic_1164.all;
 
 entity texture_unit_tb is
 end entity;
@@ -195,7 +302,16 @@ end entity;
 architecture sim of texture_unit_tb is
   signal d1, d2, d3, d4 : boolean;
   signal e1, e2, e3, e4 : natural;
+  type nat_arr_t is array (1 to 5) of natural;
+  signal es : nat_arr_t;
+  signal dsz : boolean_vector(1 to 5);
 begin
+  s1   : entity work.texture_unit_size_check generic map (N => 1)   port map (dsz(1), es(1));
+  s3   : entity work.texture_unit_size_check generic map (N => 3)   port map (dsz(2), es(2));
+  s64  : entity work.texture_unit_size_check generic map (N => 64)  port map (dsz(3), es(3));
+  s255 : entity work.texture_unit_size_check generic map (N => 255) port map (dsz(4), es(4));
+  s256 : entity work.texture_unit_size_check generic map (N => 256) port map (dsz(5), es(5));
+
   c_pass : entity work.texture_unit_check generic map (MODE => "PASS")    port map (d1, e1);
   c_flat : entity work.texture_unit_check generic map (MODE => "FLAT")    port map (d2, e2);
   c_tex  : entity work.texture_unit_check generic map (MODE => "TEXTURE") port map (d3, e3);
@@ -203,12 +319,14 @@ begin
 
   process
   begin
-    wait until d1 and d2 and d3 and d4 for 1 ms;
-    assert d1 and d2 and d3 and d4 report "FAIL: texture_unit checks timed out" severity failure;
-    if e1 + e2 + e3 + e4 = 0 then
+    wait until d1 and d2 and d3 and d4 and dsz = (dsz'range => true) for 10 ms;
+    assert d1 and d2 and d3 and d4 and dsz = (dsz'range => true)
+      report "FAIL: texture_unit checks timed out" severity failure;
+    if e1 + e2 + e3 + e4 + es(1) + es(2) + es(3) + es(4) + es(5) = 0 then
       report "texture_unit_tb: ALL TESTS PASSED";
     else
-      report "FAIL: errors=" & integer'image(e1 + e2 + e3 + e4) severity failure;
+      report "FAIL: errors=" & integer'image(e1 + e2 + e3 + e4 + es(1) + es(2) + es(3) + es(4) + es(5))
+        severity failure;
     end if;
     wait;
   end process;

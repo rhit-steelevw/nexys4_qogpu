@@ -5,6 +5,11 @@ One 32-bit binary word per line; line 1 is address 0. XYZ uses signed
 16.16 fixed point after mesh-wide normalization to radius 0.95 about the origin.
 IDs remain 1-based. Textures are black (no texels were
 provided), and reserved storage is zero. No third-party packages required.
+
+The ROM has 2**W words (--addr-width, default 10) and the model header sits in
+the last word. The word at TEXTURE_BASE = 144 + 3*faces is the texture header
+(rule 21): bits 7:0 = N (1..255, and 0 means 256), the other bits 0. The six
+N x N textures follow it, S = ceil(N*N/4) words each.
 """
 
 import argparse
@@ -12,13 +17,13 @@ import math
 from pathlib import Path
 
 NORMALIZATION_RADIUS = 0.95
-TEXTURE_SZ = 16
-BRAM_WORDS = 1024
+TEXTURE_SZ = 16          # UV corner range 0..15 (fractions of the texture), not N
+DEFAULT_ADDR_W = 10      # 1024 words
+MIN_ADDR_W, MAX_ADDR_W = 10, 17
+DEFAULT_TEX_N = 16
+MAX_TEX_N = 256
 VERTEX_BASE = 0
 FACE_BASE = VERTEX_BASE + 24 * 6
-HEADER_ADDR = BRAM_WORDS - 1
-TEXTURE_WORDS = 6 * 64
-MAX_FACES = (HEADER_ADDR - FACE_BASE - TEXTURE_WORDS) // 3
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "rtl" / "data" / "cube_init.txt"
 
 # X, Y, Z, Xt, Yt, Texture_ID, in the supplied Ada vertex order.
@@ -58,6 +63,44 @@ FACES = (
 )
 
 
+def tex_stride(n):
+    return (n * n + 3) // 4
+
+
+def texture_header(n):
+    """Header word for texture size n; 256 is stored as 0."""
+    if not 1 <= n <= MAX_TEX_N:
+        raise ValueError(f"Texture size must be 1 to {MAX_TEX_N}")
+    return n & 0xFF
+
+
+def decode_texture_header(word):
+    if word >> 8:
+        raise ValueError(f"Texture header {word:#x} has non-zero upper bits")
+    return word & 0xFF or MAX_TEX_N
+
+
+def max_faces(addr_width):
+    # loose bound, N = 1; the exact capacity is checked once N is known
+    return (2 ** addr_width - 1 - FACE_BASE - (1 + 6)) // 3
+
+
+def check_addr_width(addr_width):
+    if not MIN_ADDR_W <= addr_width <= MAX_ADDR_W:
+        raise ValueError(f"Address width must be {MIN_ADDR_W} to {MAX_ADDR_W}")
+
+
+def check_capacity(addr_width, faces, n):
+    header_addr = 2 ** addr_width - 1
+    base = FACE_BASE + 3 * faces
+    need = base + 1 + 6 * tex_stride(n)
+    if need > header_addr:
+        raise ValueError(
+            f"{n}x{n} textures do not fit in {2 ** addr_width} words with "
+            f"{faces} faces (address width {(need + 1).bit_length()} or more needed)")
+    return base
+
+
 def fixed_16_16(value):
     """Encode a coordinate with nearest-even rounding and two's complement."""
     scaled = round(value * (1 << 16))
@@ -87,13 +130,16 @@ def normalize_mesh(vertices, target_radius=NORMALIZATION_RADIUS):
     )
 
 
-def build_image(vertices=VERTICES, faces=FACES):
-    words = [0] * BRAM_WORDS
+def build_image(vertices=VERTICES, faces=FACES, addr_width=DEFAULT_ADDR_W,
+                tex_n=DEFAULT_TEX_N):
+    check_addr_width(addr_width)
+    words = [0] * 2 ** addr_width
     if not 1 <= len(vertices) <= 24:
         raise ValueError("The vertex region supports 1 to 24 vertices")
-    if not 1 <= len(faces) <= MAX_FACES:
-        raise ValueError(f"Header face count must be 1 to {MAX_FACES}")
-    words[HEADER_ADDR] = len(faces)
+    if not 1 <= len(faces) <= max_faces(addr_width):
+        raise ValueError(f"Header face count must be 1 to {max_faces(addr_width)}")
+    words[-1] = len(faces)
+    words[check_capacity(addr_width, len(faces), tex_n)] = texture_header(tex_n)
     for index, (x, y, z, u, v, texture_id) in enumerate(normalize_mesh(vertices)):
         if not (0 <= u < TEXTURE_SZ and 0 <= v < TEXTURE_SZ
                 and 1 <= texture_id <= 6):
@@ -107,8 +153,8 @@ def build_image(vertices=VERTICES, faces=FACES):
             raise ValueError(f"Invalid vertex indices for face {index + 1}")
         base = FACE_BASE + 3 * index
         words[base:base + 3] = face
-    # Textures start at FACE_BASE + 3*len(faces); reserve 384 zero words.
-    # All remaining words up to the fixed header are reserved and zero-filled.
+    # Texel data starts one word after the texture header and is zero-filled;
+    # generate_texture_bram.py fills it. Remaining words are reserved, zero.
     return words
 
 
@@ -116,15 +162,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT,
                         help="Output path (default: rtl/data/cube_init.txt in repo)")
+    parser.add_argument("--addr-width", type=int, default=DEFAULT_ADDR_W, metavar="W",
+                        help=f"ROM depth 2**W words, {MIN_ADDR_W}..{MAX_ADDR_W} (default {DEFAULT_ADDR_W})")
+    parser.add_argument("--tex-size", type=int, default=DEFAULT_TEX_N, metavar="N",
+                        help=f"texture size N x N, 1..{MAX_TEX_N} (default {DEFAULT_TEX_N})")
     args = parser.parse_args()
-    words = build_image()
+    try:
+        words = build_image(addr_width=args.addr_width, tex_n=args.tex_size)
+    except ValueError as error:
+        parser.exit(2, f"error: {error}\n")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="ascii", newline="\n") as output:
         output.writelines(f"{word:032b}\n" for word in words)
     print(f"Wrote {len(words)} words to {args.output}")
-    print(f"Header word {HEADER_ADDR}: {len(FACES)} faces. "
-          f"Textures begin at word {FACE_BASE + 3 * len(FACES)}; "
-          "textures and reserved words are zero-filled.")
+    print(f"Header word {len(words) - 1}: {len(FACES)} faces. "
+          f"Texture header (N = {args.tex_size}) at word {FACE_BASE + 3 * len(FACES)}; "
+          "texels and reserved words are zero-filled.")
 
 
 if __name__ == "__main__":

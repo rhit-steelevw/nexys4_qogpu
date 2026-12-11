@@ -53,7 +53,7 @@ SIM_TARGETS = sim-framebuffer sim-clear-engine sim-counter sim-bram sim-bram-w16
               sim-fx-mul sim-fx-mul-trunc sim-fx-pkg sim-frame-dump sim-tri-setup \
               sim-raster-scan sim-depth-interp sim-depth-interp-bypass sim-rasterizer \
               sim-depth-test sim-writeback sim-draw-pipeline sim-draw-pipeline-blue-first sim-gpu-top \
-              sim-command-controller sim-triangle-fetch sim-triangle-fetch-header sim-vertex-transform \
+              sim-command-controller sim-triangle-fetch sim-triangle-fetch-header sim-triangle-fetch-texsize sim-vertex-transform \
               sim-shade-pkg sim-triangle-transform sim-gpu-top-cube sim-gpu-top-cube-flat \
               sim-texture-pkg sim-texture-unit sim-scale2x-pkg sim-vga-scanout-scale2x
 
@@ -96,6 +96,9 @@ sim-triangle-fetch:
 
 sim-triangle-fetch-header:
 	$(SIM) triangle_fetch_header_tb rtl/asset_memory.vhd rtl/block_b.vhd tb/triangle_fetch_header_tb.vhd
+
+sim-triangle-fetch-texsize:
+	$(SIM) triangle_fetch_texsize_tb rtl/block_b.vhd tb/triangle_fetch_texsize_tb.vhd
 
 sim-vertex-transform:
 	$(SIM) vertex_transform_tb rtl/qogpu_fx_pkg.vhd rtl/fx_mul.vhd rtl/block_c.vhd tb/vertex_transform_tb.vhd

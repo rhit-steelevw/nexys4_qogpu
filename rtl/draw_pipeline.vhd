@@ -44,7 +44,10 @@ entity draw_pipeline is
     -- E5: texel read port (asset_memory port B) and the frame's texture base
     tex_addr_o     : out rom_addr_t;
     tex_data_i     : in  std_logic_vector(31 downto 0) := (others => '0');
-    texture_base_i : in  rom_addr_t := (others => '0');
+    -- texture-size plan (rule 21), from Block B
+    tex_size_i      : in  tex_size_t := to_unsigned(16, 9);
+    tex_stride_i    : in  rom_addr_t := to_unsigned(64, ROM_ADDR_MAX_W);
+    tex_data_base_i : in  rom_addr_t := (others => '0');
     -- framebuffer write
     fb_we_o    : out std_logic;
     fb_waddr_o : out fb_addr_t;
@@ -150,7 +153,8 @@ begin
       in_valid_i => p_valid, in_ready_o => p_ready,
       in_x_i => p_x, in_y_i => p_y, in_z_i => p_z, in_u_i => p_u, in_v_i => p_v,
       in_kill_i => p_kill, in_eot_i => p_eot, in_eof_i => p_eof, in_tag_i => p_color,
-      tex_addr_o => tex_addr_o, tex_data_i => tex_data_i, texture_base_i => texture_base_i,
+      tex_addr_o => tex_addr_o, tex_data_i => tex_data_i,
+      tex_size_i => tex_size_i, tex_stride_i => tex_stride_i, tex_data_base_i => tex_data_base_i,
       out_valid_o => q_valid, out_ready_i => q_ready,
       out_x_o => q_x, out_y_o => q_y, out_z_o => q_z,
       out_kill_o => q_kill, out_eot_o => q_eot, out_eof_o => q_eof,

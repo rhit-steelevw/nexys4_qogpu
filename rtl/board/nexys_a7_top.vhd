@@ -28,6 +28,7 @@ entity nexys_a7_top is
     E5_MODE   : string := "TEXTURE";   -- "FLAT" builds the fallback bitstream
     -- stays "DOUBLE" until Scale2x passes on the board; make bit-scale2x builds it
     UPSCALE   : string := "DOUBLE";
+    ASSET_ADDR_W : positive range 10 to 17 := 10;   -- ROM depth 2**W words
     INIT_FILE : string := "data/cube_init.txt"
   );
   port (
@@ -82,7 +83,8 @@ begin
   start_all <= start or start_cpu;
 
   u_gpu : entity work.gpu_top
-    generic map (SCENE => SCENE, E5_MODE => E5_MODE, UPSCALE => UPSCALE, INIT_FILE => INIT_FILE)
+    generic map (SCENE => SCENE, E5_MODE => E5_MODE, UPSCALE => UPSCALE, INIT_FILE => INIT_FILE,
+                 ASSET_ADDR_W => ASSET_ADDR_W)
     port map (
       clk => CLK100MHZ, rst_n => CPU_RESETN, start_i => start_all,
       vga_r => r3, vga_g => g3, vga_b => b2,

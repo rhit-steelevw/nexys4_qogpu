@@ -30,18 +30,25 @@ architecture sim of triangle_fetch_header_tb is
   signal addr : unsigned(9 downto 0);
   signal data : std_logic_vector(31 downto 0) := (others=>'0');
   signal header : std_logic_vector(31 downto 0) := (others=>'0');
+  signal tex_hdr : std_logic_vector(31 downto 0) := x"00000010";   -- texture header word (N)
+  signal tex_base : natural := 180;
+  signal tex_size : unsigned(8 downto 0);
+  signal tex_stride, tex_data_base : unsigned(9 downto 0);
   signal ids : ids_t;
   signal xyz : xyz_t;
 begin
   clk <= not clk after 5 ns;
   -- Extra faces reuse IDs 1,2,4. Geometry region is identical to the cube.
+  -- The texture header word (rule 21) sits at 144 + 3*count; tex_base/tex_hdr
+  -- model it for the frame under test.
   process(clk)
     variable a : natural;
   begin
     if rising_edge(clk) and not is_x(std_logic_vector(addr)) then
       a:=to_integer(addr);
       if a=1023 then data<=header;
-      elsif a>=180 and a<639 then
+      elsif a=tex_base then data<=tex_hdr;
+      elsif a>=180 and a<tex_base then
         case (a-144) mod 3 is
           when 0=>data<=std_logic_vector(to_unsigned(1,32));
           when 1=>data<=std_logic_vector(to_unsigned(2,32));
@@ -54,6 +61,7 @@ begin
   dut : entity work.triangle_fetch
     port map(clk_i=>clk,rstn_i=>rstn,frame_start_valid_i=>start,
       frame_start_ready_o=>can_start,mem_addr_o=>addr,mem_data_i=>data,
+      tex_size_o=>tex_size,tex_stride_o=>tex_stride,tex_data_base_o=>tex_data_base,
       triangle_valid_o=>valid,triangle_ready_i=>ready,triangle_last_o=>last,err_o=>err,
       vertex_a_id_o=>ids(0),vertex_a_x_o=>xyz(0,0),vertex_a_y_o=>xyz(0,1),vertex_a_z_o=>xyz(0,2),
       vertex_b_id_o=>ids(1),vertex_b_x_o=>xyz(1,0),vertex_b_y_o=>xyz(1,1),vertex_b_z_o=>xyz(1,2),
@@ -72,6 +80,7 @@ begin
       variable expected : face_t;
       variable saved : xyz_t;
     begin
+      tex_base<=144+3*count;tex_hdr<=x"00000010";tick;
       ready<='0';start_frame(std_logic_vector(to_unsigned(count,32)));
       -- The count must be latched, not read again during traversal.
       tick;tick;header<=x"FFFFFFFF";
@@ -96,7 +105,33 @@ begin
         ready<='1';tick;ready<='0';
       end loop;
       assert can_start='1' and valid='0' report "Wrong triangle count" severity failure;
+      assert tex_size=16 and tex_stride=64 and tex_data_base=to_unsigned(145+3*count,10)
+        report "Wrong texture size, stride or data base" severity failure;
       for cycle in 1 to 4 loop tick;assert valid='0' severity failure;end loop;
+    end;
+    procedure reject_texture(count : positive; bits : std_logic_vector(31 downto 0)) is
+    begin
+      tex_base<=144+3*count;tex_hdr<=bits;tick;
+      start_frame(std_logic_vector(to_unsigned(count,32)));
+      for timeout in 1 to 20 loop exit when err='1';tick;end loop;
+      assert err='1' and valid='0' and can_start='0'
+        report "Bad texture header did not fault" severity failure;
+      start<='1';
+      for cycle in 1 to 4 loop
+        tick;assert err='1' and valid='0' and can_start='0' severity failure;
+      end loop;
+      start<='0';rstn<='0';tick;rstn<='1';tick;
+    end;
+    procedure accept_texture(count : positive; bits : std_logic_vector(31 downto 0);
+                             n : positive) is
+    begin
+      tex_base<=144+3*count;tex_hdr<=bits;tick;
+      start_frame(std_logic_vector(to_unsigned(count,32)));
+      for timeout in 1 to 100 loop exit when valid='1' or err='1';tick;end loop;
+      assert valid='1' and err='0' report "Good texture header faulted" severity failure;
+      assert tex_size=n and tex_stride=(n*n+3)/4 and tex_data_base=145+3*count
+        report "Wrong texture size, stride or data base" severity failure;
+      rstn<='0';tick;rstn<='1';tick;
     end;
     procedure reject_header(bits : std_logic_vector(31 downto 0)) is
     begin
@@ -112,10 +147,18 @@ begin
     end;
   begin
     rstn<='0';tick;rstn<='1';tick;
-    run_frame(1);run_frame(2);run_frame(12);run_frame(13);run_frame(165);
+    run_frame(1);run_frame(2);run_frame(12);run_frame(13);run_frame(164);
     reject_header(x"00000000");
-    reject_header(x"000000A6"); -- 166, beyond reserved texture/header capacity.
+    reject_header(x"0000012F"); -- 303, beyond the loose face-count bound (N = 1 textures).
     reject_header(x"FFFFFFFF");
+    -- rule 21 at 1024 words: 23x23 fits next to 12 faces, 24x24 and 256x256 do not
+    accept_texture(12,x"00000017",23);
+    accept_texture(12,x"00000001",1);
+    reject_texture(12,x"00000018");
+    reject_texture(12,x"00000000");   -- 0 means 256
+    reject_texture(12,x"00000100");   -- bits 31..8 must be 0
+    reject_texture(12,x"80000010");
+    reject_texture(165,x"00000010");  -- 165 faces leave no room for 16x16
     run_frame(2);
     report "triangle_fetch_header_tb: ALL TESTS PASSED";
     finish(0);wait;

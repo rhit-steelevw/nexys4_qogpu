@@ -27,7 +27,10 @@ entity gpu_top is
     SCENE     : string := "CUBE";           -- "CUBE" | "STUB" | "SWAP_TEST"
     E5_MODE   : string := "TEXTURE";        -- CUBE only: "TEXTURE" | "FLAT" (fallback)
     UPSCALE   : string := "DOUBLE";         -- VGA scan-out: "DOUBLE" | "SCALE2X" (display only)
-    INIT_FILE : string := "data/cube_init.txt"                  -- asset ROM image
+    INIT_FILE : string := "data/cube_init.txt";                 -- asset ROM image
+    -- asset ROM depth 2**ASSET_ADDR_W words; the init file must match the
+    -- generators' --addr-width. 10 = 1024 words (16x16), 13 = 64x64, 17 = 256x256.
+    ASSET_ADDR_W : positive range 10 to 17 := 10
   );
   port (
     clk, rst_n         : in  std_logic;
@@ -74,9 +77,12 @@ architecture rtl of gpu_top is
   signal s_last  : std_logic;
   -- E5 seam (zero in the STUB scene)
   signal s_u0, s_v0, s_u1, s_v1, s_u2, s_v2 : unsigned(3 downto 0) := (others => '0');
-  signal tex_addr     : unsigned(9 downto 0);
+  signal tex_addr     : unsigned(16 downto 0);                 -- rom_addr_t
   signal tex_data     : std_logic_vector(31 downto 0) := (others => '0');
-  signal texture_base : unsigned(9 downto 0) := (others => '0');
+  -- texture header (rule 21), from Block B; STUB scene keeps the defaults
+  signal tex_size      : unsigned(8 downto 0)  := to_unsigned(16, 9);
+  signal tex_stride    : unsigned(16 downto 0) := to_unsigned(64, 17);
+  signal tex_data_base : unsigned(16 downto 0) := (others => '0');
 
   -- draw_pipeline
   signal dp_fb_we : std_logic;
@@ -169,7 +175,8 @@ begin
 
   g_cube : if SCENE = "CUBE" generate
     -- Block B -> triangle_transform payload
-    signal rom_addr : unsigned(9 downto 0);
+    signal rom_addr : unsigned(ASSET_ADDR_W - 1 downto 0);
+    signal b_stride, b_data_base : unsigned(ASSET_ADDR_W - 1 downto 0);
     signal rom_data : std_logic_vector(31 downto 0);
     signal t_valid, t_ready, t_last : std_logic;
     signal va_id, vb_id, vc_id : unsigned(31 downto 0);
@@ -178,11 +185,13 @@ begin
     signal b_tex_id : unsigned(2 downto 0);
   begin
     u_rom : entity work.asset_memory
-      generic map (INIT_FILE => INIT_FILE)
+      generic map (INIT_FILE => INIT_FILE, ADDR_W => ASSET_ADDR_W)
       port map (clk => clk, addr => rom_addr, data => rom_data,
-                addr_b => tex_addr, data_b => tex_data);      -- port B: E5 texels
+                addr_b => resize(tex_addr, ASSET_ADDR_W),     -- port B: E5 texels
+                data_b => tex_data);
 
     u_b : entity work.triangle_fetch
+      generic map (ASSET_ADDR_W => ASSET_ADDR_W)
       port map (
         clk_i => clk, rstn_i => rst_s,
         frame_start_valid_i => a_fs_valid, frame_start_ready_o => a_fs_ready,
@@ -195,8 +204,11 @@ begin
         vertex_a_u_o => va_u, vertex_a_v_o => va_v,
         vertex_b_u_o => vb_u, vertex_b_v_o => vb_v,
         vertex_c_u_o => vc_u, vertex_c_v_o => vc_v,
-        tex_id_o => b_tex_id, texture_base_o => texture_base
+        tex_id_o => b_tex_id, texture_base_o => open,
+        tex_size_o => tex_size, tex_stride_o => b_stride, tex_data_base_o => b_data_base
       );
+    tex_stride    <= resize(b_stride, 17);
+    tex_data_base <= resize(b_data_base, 17);
 
     u_c : entity work.triangle_transform
       generic map (DEPTH_W => DEPTH_W)
@@ -239,7 +251,8 @@ begin
       in_v0_u_i => s_u0, in_v0_v_i => s_v0,
       in_v1_u_i => s_u1, in_v1_v_i => s_v1,
       in_v2_u_i => s_u2, in_v2_v_i => s_v2,
-      tex_addr_o => tex_addr, tex_data_i => tex_data, texture_base_i => texture_base,
+      tex_addr_o => tex_addr, tex_data_i => tex_data,
+      tex_size_i => tex_size, tex_stride_i => tex_stride, tex_data_base_i => tex_data_base,
       fb_we_o => dp_fb_we, fb_waddr_o => dp_fb_addr, fb_wdata_o => dp_fb_data,
       e4_req_o => reqs(MEM_CLIENT_E4), e4_req_ready_i => readys(MEM_CLIENT_E4),
       mem_rsp_i => mem_rsp,
