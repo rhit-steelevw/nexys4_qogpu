@@ -8,7 +8,10 @@
 --   uv_to_texel (rule 19): texel = min(floor(c44 * N / 240), N - 1)
 --     c44 is E3's 4.4 coordinate of a vertex UV in 0..15 (a fraction of the
 --     texture). N = 16 gives floor(c44 / 15), today's rule, so N = 16 renders
---     exactly as before. c44 * N <= 240 * 256 = 61,440 (16 bits).
+--     exactly as before. c44 * N <= 255 * 256 = 65,280 (16 bits).
+--     Split into uv_scale (c44 * N) and uv_div240 so texture_unit can register
+--     between them. uv_div240 uses floor(x * 34953 / 2**23), equal to
+--     floor(x / 240) for all x in 0..65,280, instead of a "/ 240" divider.
 --   texel_index (rule 15): p = N * tv + tu                      (<= 65,535)
 --   texel_word  (rule 15): DATA_BASE + S * (t - 1) + floor(p / 4),  S = ceil(N*N/4)
 --   texel_lane  (rule 15): p mod 4 (no longer tu mod 4 once N is not a multiple of 4)
@@ -34,6 +37,7 @@ package texture_pkg is
   subtype tex_id_t      is unsigned(TEX_ID_W - 1 downto 0);
   subtype rom_addr_t    is unsigned(ROM_ADDR_MAX_W - 1 downto 0);
   subtype lane_t        is unsigned(1 downto 0);
+  subtype uv_prod_t     is unsigned(15 downto 0);             -- c44 * N <= 65,280
 
   -- Index = texture ID. 0 and 7 are never valid IDs: magenta shows on screen
   -- when the ID plumbing (B -> C -> tag byte) is not connected yet.
@@ -49,6 +53,8 @@ package texture_pkg is
     7 => x"E3"    -- magenta: invalid ID (debug)
   );
 
+  function uv_scale(c44 : uv44_t; n : tex_size_t) return uv_prod_t;
+  function uv_div240(prod : uv_prod_t; n : tex_size_t) return texel_coord_t;
   function uv_to_texel(c44 : uv44_t; n : tex_size_t) return texel_coord_t;
   function texel_index(n : tex_size_t; tu, tv : texel_coord_t) return texel_index_t;
   function texel_word(data_base, stride : rom_addr_t; tex_id : tex_id_t;
@@ -59,12 +65,26 @@ package texture_pkg is
 end package;
 
 package body texture_pkg is
-  function uv_to_texel(c44 : uv44_t; n : tex_size_t) return texel_coord_t is
-    variable t : natural;
+  function uv_scale(c44 : uv44_t; n : tex_size_t) return uv_prod_t is
   begin
-    t := (to_integer(c44) * to_integer(n)) / 240;
-    if t > to_integer(n) - 1 then t := to_integer(n) - 1; end if;
-    return to_unsigned(t, texel_coord_t'length);
+    return resize(c44 * n, uv_prod_t'length);
+  end function;
+
+  -- min(floor(prod / 240), N - 1). 34953 = ceil(2**23 / 240).
+  function uv_div240(prod : uv_prod_t; n : tex_size_t) return texel_coord_t is
+    constant RECIP_240 : unsigned(15 downto 0) := to_unsigned(34953, 16);
+    variable q : unsigned(31 downto 0);
+    variable t : unsigned(8 downto 0);
+  begin
+    q := prod * RECIP_240;
+    t := resize(q(31 downto 23), 9);
+    if t > n - 1 then t := n - 1; end if;
+    return t(7 downto 0);
+  end function;
+
+  function uv_to_texel(c44 : uv44_t; n : tex_size_t) return texel_coord_t is
+  begin
+    return uv_div240(uv_scale(c44, n), n);
   end function;
 
   function texel_index(n : tex_size_t; tu, tv : texel_coord_t) return texel_index_t is

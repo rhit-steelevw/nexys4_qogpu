@@ -14,8 +14,10 @@
 --
 -- One fragment in flight, like E4:
 --   IDLE --accept--> OUTPUT                      (PASS, FLAT, or a kill marker)
---        --accept--> ADDR -> FETCH -> CAPTURE -> OUTPUT  (TEXTURE, covered fragment)
---   accept : tu, tv <= uv_to_texel(u/v, N)        (rule 19; one 8x8 product each)
+--        --accept--> SCALE -> ADDR -> FETCH -> CAPTURE -> OUTPUT  (TEXTURE, covered)
+--   accept : pu, pv <= c44 * N                    (rule 19, first half)
+--   SCALE  : tu, tv <= min(floor(p / 240), N - 1) (rule 19, second half; reciprocal
+--            multiply, see texture_pkg; a single-cycle "/ 240" failed timing)
 --   ADDR   : p = N*tv + tu; addr <= texel_word(...); lane <= p mod 4  (rule 15)
 --            (texture-size plan: the second multiply gets its own cycle)
 --   FETCH  : tex_addr_o is registered; the ROM samples it on this edge
@@ -68,13 +70,14 @@ entity texture_unit is
 end entity;
 
 architecture rtl of texture_unit is
-  type state_t is (IDLE, ADDR, FETCH, CAPTURE, OUTPUT);
+  type state_t is (IDLE, SCALE, ADDR, FETCH, CAPTURE, OUTPUT);
   signal state : state_t := IDLE;
 
   signal x_r    : unsigned(8 downto 0);
   signal y_r    : unsigned(7 downto 0);
   signal z_r    : unsigned(DEPTH_W - 1 downto 0);
   signal kill_r, eot_r, eof_r : std_logic;
+  signal pu_r, pv_r : uv_prod_t;          -- c44 * N, registered before the divide
   signal tu_r, tv_r : texel_coord_t;
   signal tid_r  : tex_id_t;
   signal lane_r : lane_t;                 -- needed again in CAPTURE
@@ -136,13 +139,18 @@ begin
                   color_r <= FLAT_PALETTE(0);
                   state   <= OUTPUT;
                 else
-                  tu_r   <= uv_to_texel(in_u_i, tex_size_i);
-                  tv_r   <= uv_to_texel(in_v_i, tex_size_i);
+                  pu_r   <= uv_scale(in_u_i, tex_size_i);
+                  pv_r   <= uv_scale(in_v_i, tex_size_i);
                   tid_r  <= tid;
-                  state  <= ADDR;
+                  state  <= SCALE;
                 end if;
               end if;
             end if;
+
+          when SCALE =>
+            tu_r  <= uv_div240(pu_r, tex_size_i);
+            tv_r  <= uv_div240(pv_r, tex_size_i);
+            state <= ADDR;
 
           when ADDR =>
             p := texel_index(tex_size_i, tu_r, tv_r);
