@@ -2,7 +2,9 @@ library ieee;
 use ieee.std_logic_1164.all;
 library neorv32;
 entity nexys_a7_cpu_gpu_top is
-  generic (INIT_FILE : string := "data/cube_init.txt");
+  generic (INIT_FILE : string := "data/cube_init.txt";
+           UPSCALE : string := "SCALE2X";
+           ASSET_ADDR_W : positive range 10 to 17 := 10);
   port (CLK100MHZ, CPU_RESETN : in std_logic;
     VGA_R, VGA_G, VGA_B : out std_logic_vector(3 downto 0);
     VGA_HS, VGA_VS : out std_logic;
@@ -35,7 +37,7 @@ begin
       xbus_we_o => we, xbus_sel_o => sel, xbus_cyc_o => cyc,
       xbus_stb_o => stb, xbus_ack_i => ack, xbus_err_i => err);
   gpu : entity work.gpu_xbus_top
-    generic map (INIT_FILE => INIT_FILE)
+    generic map (INIT_FILE => INIT_FILE, UPSCALE => UPSCALE, ASSET_ADDR_W => ASSET_ADDR_W)
     port map (clk_i => CLK100MHZ, rstn_i => reset_pipe(3),
       xbus_adr_i => adr, xbus_dat_i => wd, xbus_dat_o => rd,
       xbus_we_i => we, xbus_sel_i => sel, xbus_cyc_i => cyc,

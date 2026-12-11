@@ -1,7 +1,9 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use std.env.all;
-entity neorv32_gpu_xbus_tb is end;
+entity neorv32_gpu_xbus_tb is
+  generic (ASSET_ADDR_W : positive := 10);
+end;
 architecture sim of neorv32_gpu_xbus_tb is
   signal clk : std_logic := '0';
   signal rstn : std_logic := '0';
@@ -10,6 +12,7 @@ architecture sim of neorv32_gpu_xbus_tb is
 begin
   clk <= not clk after 5 ns;
   dut : entity work.nexys_a7_cpu_gpu_top
+    generic map (ASSET_ADDR_W => ASSET_ADDR_W)
     port map(CLK100MHZ => clk, CPU_RESETN => rstn,
       VGA_R => open, VGA_G => open, VGA_B => open, VGA_HS => open,
       VGA_VS => open, LED => led);

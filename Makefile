@@ -295,3 +295,10 @@ program-cpu-gpu:
 firmware-xbus-sim:
 	pwsh -NoProfile -File scripts/firmware/build.ps1 -Application xbus_smoke -Simulation
 sim-neorv32-gpu-xbus: firmware-xbus-sim
+
+# Larger grass texture image prepared by the Python generators.
+.PHONY: bit-cpu-gpu-grass
+bit-cpu-gpu-grass: export ASSET_IMAGE = cube_tex147.txt
+bit-cpu-gpu-grass: export ASSET_ADDR_W = 15
+bit-cpu-gpu-grass: export UPSCALE = SCALE2X
+bit-cpu-gpu-grass: bit-cpu-gpu

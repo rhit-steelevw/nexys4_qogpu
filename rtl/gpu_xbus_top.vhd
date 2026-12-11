@@ -3,7 +3,9 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 entity gpu_xbus_top is
-  generic (INIT_FILE : string := "data/cube_init.txt");
+  generic (INIT_FILE : string := "data/cube_init.txt";
+           UPSCALE : string := "SCALE2X";
+           ASSET_ADDR_W : positive range 10 to 17 := 10);
   port (
     clk_i, rstn_i : in std_logic;
     xbus_adr_i, xbus_dat_i : in std_logic_vector(31 downto 0);
@@ -39,7 +41,7 @@ begin
       rot_wr_en_o => wr, rot_wr_sel_o => selector, rot_wr_data_o => wdata,
       start_o => start, busy_i => busy, done_i => done, error_i => err);
   gpu : entity work.gpu_top
-    generic map (INIT_FILE => INIT_FILE)
+    generic map (INIT_FILE => INIT_FILE, UPSCALE => UPSCALE, ASSET_ADDR_W => ASSET_ADDR_W)
     port map (clk => clk_i, rst_n => reset_pipe(2), start_i => start,
       vga_r => vga_r_o, vga_g => vga_g_o, vga_b => vga_b_o,
       vga_hs_n => vga_hs_o, vga_vs_n => vga_vs_o,
