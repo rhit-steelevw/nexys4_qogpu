@@ -95,29 +95,41 @@ begin
     -- clocks since this source pixel started on screen
     signal phase    : unsigned(3 downto 0) := (others => '0');
     signal pick_d   : pixel_t := (others => '0');
+    -- Two address stages isolate neighbour/clamp logic from the row multiply
+    -- and from the heavily loaded BRAM address bus. Five reads still fit in
+    -- the eight clocks available per source pixel.
+    signal fetch_x : natural range 0 to FB_W - 1 := 0;
+    signal fetch_y : natural range 0 to FB_H - 1 := 0;
+    signal fetch_addr : fb_addr_t := (others => '0');
   begin
     -- address of the next source pixel's window: E, B, H, D, F at phase 0..4
-    process (x, y, phase)
+    process (clk_i)
       variable tx, ty, sx, sy : integer;
     begin
-      tx := to_integer(x) + 2;
-      ty := to_integer(y);
-      if tx >= 800 then
-        tx := tx - 800;
-        ty := ty + 1;
-        if ty >= 525 then ty := 0; end if;
+      if rising_edge(clk_i) then
+        tx := to_integer(x) + 2;
+        ty := to_integer(y);
+        if tx >= 800 then
+          tx := tx - 800;
+          ty := ty + 1;
+          if ty >= 525 then ty := 0; end if;
+        end if;
+        sx := tx / 2;
+        sy := ty / 2;
+        case to_integer(phase) is
+          when 1      => sy := sy - 1;
+          when 2      => sy := sy + 1;
+          when 3      => sx := sx - 1;
+          when 4      => sx := sx + 1;
+          when others => null;
+        end case;
+        fetch_x <= clamp_x(sx);
+        fetch_y <= clamp_y(sy);
+        fetch_addr <= to_unsigned(fetch_y * FB_W + fetch_x, FB_ADDR_W);
       end if;
-      sx := tx / 2;
-      sy := ty / 2;
-      case to_integer(phase) is
-        when 1      => sy := sy - 1;
-        when 2      => sy := sy + 1;
-        when 3      => sx := sx - 1;
-        when 4      => sx := sx + 1;
-        when others => null;
-      end case;
-      fb_raddr_o <= to_unsigned(clamp_y(sy) * FB_W + clamp_x(sx), FB_ADDR_W);
     end process;
+
+    fb_raddr_o <= fetch_addr;
 
     process (clk_i)
       variable gap : natural range 0 to 15 := 15;
@@ -132,16 +144,19 @@ begin
 
         if phase < 15 then phase <= phase + 1; end if;
         case to_integer(phase) is
-          when 1      => nxt.e <= fb_rdata_i;
-          when 2      => nxt.b <= fb_rdata_i;
-          when 3      => nxt.h <= fb_rdata_i;
-          when 4      => nxt.d <= fb_rdata_i;
-          when 5      => nxt.f <= fb_rdata_i;
+          when 3      => nxt.e <= fb_rdata_i;
+          when 4      => nxt.b <= fb_rdata_i;
+          when 5      => nxt.h <= fb_rdata_i;
+          when 6      => nxt.d <= fb_rdata_i;
+          when 7      => nxt.f <= fb_rdata_i;
           when others => null;
         end case;
 
         if pix_en_i = '1' and x(0) = '1' then
           cur   <= nxt;
+          -- The fifth read arrives on the same edge as the window handoff.
+          -- Bypass its next-window register rather than use the previous F.
+          if phase = 7 then cur.f <= fb_rdata_i; end if;
           phase <= (others => '0');
         end if;
       end if;

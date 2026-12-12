@@ -76,7 +76,7 @@ architecture rtl of triangle_fetch is
 
   type state_t is (IDLE, HEADER_WAIT, HEADER_CAPTURE,
                   TEXHDR_ISSUE, TEXHDR_WAIT, TEXHDR_CAPTURE,     -- rule 21
-                  TEXHDR_STRIDE, TEXHDR_CHECK,                   -- rule 21, timing split
+                  TEXHDR_STRIDE, TEXHDR_CAPACITY, TEXHDR_CHECK,                   -- rule 21, timing split
                   ID_ISSUE, ID_WAIT, ID_CAPTURE,
                   COORD_ISSUE, COORD_WAIT, COORD_CAPTURE,
                   PRESENT_TRIANGLE, FAULT);
@@ -104,6 +104,9 @@ architecture rtl of triangle_fetch is
   -- Texture header decode split across cycles for timing; committed to
   -- tex_size_r / tex_stride_r only after the capacity check passes.
   signal hdr_n_r : unsigned(8 downto 0);        -- N, 1..256
+  -- Capacity arithmetic must retain the overflow above the asset address width.
+  constant CAPACITY_W : positive := 18; -- supports ASSET_ADDR_W 10..17
+  signal hdr_words_r, hdr_available_r : unsigned(CAPACITY_W - 1 downto 0);
   signal hdr_s_r : unsigned(14 downto 0);       -- S = ceil(N*N/4), <= 16,384
 begin
   mem_addr_o <= mem_addr_r;
@@ -209,11 +212,20 @@ begin
             n_i := to_integer(hdr_n_r);
             s_i := (n_i * n_i + 3) / 4;
             hdr_s_r <= to_unsigned(s_i, hdr_s_r'length);
+            state <= TEXHDR_CAPACITY;
+
+          when TEXHDR_CAPACITY =>
+            -- Six texture slots, with a separately registered available size.
+            -- Bounded unsigned arithmetic avoids the former 32-bit carry chain.
+            hdr_words_r <= shift_left(resize(hdr_s_r, CAPACITY_W), 2)
+                         + shift_left(resize(hdr_s_r, CAPACITY_W), 1);
+            hdr_available_r <= to_unsigned(HEADER_ADDR - 1, CAPACITY_W)
+                             - resize(texture_base_r, CAPACITY_W);
             state <= TEXHDR_CHECK;
 
           when TEXHDR_CHECK =>
             s_i := to_integer(hdr_s_r);
-            if to_integer(texture_base_r) + 1 + 6 * s_i <= HEADER_ADDR then
+            if hdr_words_r <= hdr_available_r then
               tex_size_r   <= hdr_n_r;
               tex_stride_r <= to_unsigned(s_i, tex_stride_r'length);
               state <= ID_ISSUE;

@@ -55,7 +55,26 @@ Python texture-import tests (12), variable texture package/unit/header tests,
 Scale2x unit/scanout tests, and the full Ada CPU/GPU simulation passed. The
 CPU/GPU simulation completed at 48.976775 ms with the 147x147 image.
 
-The board build is NOT timing-qualified: placement reported WNS=-7.283 ns
-at 100 MHz. Routing was halted at the user's request before a new bitstream
-was produced. The board was not reprogrammed. Further timing work is needed
-before loading this configuration.
+The CPU/GPU board build passed timing at 100 MHz on 2026-12-11:
+setup slack +0.195 ns, hold slack +0.051 ns, and no DRC errors. The design
+uses 104 RAMB36 blocks. The bitstream was generated with
+`make bit-cpu-gpu-grass` after pulling main through e925e85.
+
+Two further timing fixes were needed after that pull:
+
+- Scale2x registers the clamped neighbour coordinates and framebuffer address
+  separately. Read results arrive at phases 3..7; the final neighbour bypasses
+  the next-window register at the window handoff. All five reads still fit in
+  eight clocks, with unchanged VGA output/sync timing.
+- Block B registers the six-slot word count and available ROM capacity before
+  comparing them, using bounded 18-bit unsigned arithmetic. This adds one
+  startup clock per frame and preserves rejection of oversized texture regions.
+
+The texture package/unit/header tests passed. The full-frame Scale2x test
+passed after these changes, checking every output pixel against its independent
+reference model. The updated full Ada CPU/GPU simulation also passed at
+48.976775 ms, verifying three presented frames followed by another frame request.
+
+The bitstream was loaded over JTAG on 2026-12-11. Vivado reported
+'End of startup status: HIGH' and programming completed successfully.
+Physical VGA appearance still requires observation on the attached display.
